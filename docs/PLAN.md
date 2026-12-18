@@ -87,21 +87,25 @@ Success criteria:
 
 ## Part 5: Database model
 
-- [ ] Separate board persistence from the frontend demo model.
-- [ ] Propose a SQLite schema for users, one board per user, fixed-order columns, and cards.
-- [ ] Save the proposed schema as JSON under [docs/](/Users/peymanrouznamehchi/AIEngineer-AICoder/pm/docs).
-- [ ] Document relationships, identifiers, ordering, constraints, and future multi-user behavior.
-- [ ] Include startup behavior for creating a missing SQLite database.
+- [x] Separate board persistence from the frontend demo model.
+- [x] Propose a SQLite schema for users, one board per user, fixed-order columns, and cards.
+- [x] Save the proposed schema as JSON under [docs/](/Users/peymanrouznamehchi/AIEngineer-AICoder/pm/docs).
+- [x] Document relationships, identifiers, ordering, constraints, and future multi-user behavior.
+- [x] Include startup behavior for creating a missing SQLite database.
 
 Tests:
-- [ ] Define schema validation cases.
-- [ ] Define cases for one board per user and card movement.
-- [ ] Define cases for column renaming and fixed column count.
+- [x] Define schema validation cases.
+- [x] Define cases for one board per user and card movement.
+- [x] Define cases for column renaming and fixed column count.
+- [ ] Obtain user sign-off on the schema before starting Part 6.
 
 Success criteria:
 - The schema is small, complete, and represents the current board.
 - The database approach and JSON schema are documented.
 - The user signs off on the schema before backend implementation.
+
+Approval gate:
+- [ ] Schema approval pending. Do not start Part 6 until approved.
 
 ## Part 6: Kanban backend API
 
@@ -145,23 +149,23 @@ Success criteria:
 - The frontend and API use the same board data model.
 - Comprehensive frontend and backend tests pass.
 
-## Part 8: OpenRouter connectivity
+## Part 8: OpenAI connectivity
 
-- [ ] Add the OpenRouter API key as an environment variable.
-- [ ] Implement a minimal backend OpenRouter client.
-- [ ] Configure `openai/gpt-oss-120b`.
+- [ ] Add the official OpenAI Python SDK to the backend.
+- [ ] Read `OPENAI_API_KEY` from the project-root `.env` file; keep `.env` gitignored and add `.env.example` with an empty key placeholder.
+- [ ] Read the model from `OPENAI_MODEL`, defaulting to `gpt-6.1-terra`.
 - [ ] Add a backend connectivity endpoint or test-only command.
 - [ ] Add timeout and basic HTTP error handling.
 
 Tests:
-- [ ] Test request construction with a mocked provider response.
+- [ ] Test request construction with a mocked OpenAI response.
 - [ ] Test API-key-missing behavior.
-- [ ] Test timeout and provider error handling.
-- [ ] Perform a live `2 + 2` connectivity check when credentials are available.
+- [ ] Test timeout and OpenAI API error handling.
+- [ ] Perform a live `2 + 2` connectivity check when an API key is available.
 
 Success criteria:
 - The backend returns the model's correct simple answer in the live connectivity check.
-- Provider failures are surfaced clearly and do not corrupt board data.
+- OpenAI API failures are surfaced clearly and do not corrupt board data.
 
 ## Part 9: Board-aware AI structured responses
 

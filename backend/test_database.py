@@ -1,0 +1,166 @@
+import sqlite3
+
+import pytest
+
+from database import BoardDatabase, DEFAULT_COLUMN_TITLES
+
+
+@pytest.fixture
+def database(tmp_path):
+    database = BoardDatabase(tmp_path / "nested" / "test.sqlite3")
+    database.initialize()
+    return database
+
+
+def test_initialize_creates_sqlite_schema(database) -> None:
+    assert database.path.is_file()
+
+    with sqlite3.connect(database.path) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {"users", "boards", "columns", "cards"} <= tables
+
+        foreign_keys = connection.execute(
+            "PRAGMA foreign_key_list(cards)"
+        ).fetchall()
+        assert any(row[2] == "columns" and row[6] == "CASCADE" for row in foreign_keys)
+
+
+def test_user_and_board_create_read_and_fixed_column_count(database) -> None:
+    user = database.create_user("user")
+    assert database.get_user(user.id) == user
+
+    board = database.create_board(user.id)
+    loaded_board = database.get_board(board.id)
+
+    assert loaded_board is not None
+    assert loaded_board.user_id == user.id
+    assert len(loaded_board.columns) == 5
+    assert [column.title for column in loaded_board.columns] == list(
+        DEFAULT_COLUMN_TITLES
+    )
+    assert [column.position for column in loaded_board.columns] == list(range(5))
+
+
+def test_a_user_can_have_only_one_board(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        database.create_board(user.id)
+
+    assert database.get_board(board.id) is not None
+
+    another_user = database.create_user("another-user")
+    assert database.create_board(another_user.id).user_id == another_user.id
+
+
+def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    column = board.columns[1]
+
+    assert database.rename_column(board.id, column.id, "Research")
+    assert not database.rename_column("not-this-board", column.id, "Wrong board")
+
+    updated_board = database.get_board(board.id)
+    assert updated_board is not None
+    assert len(updated_board.columns) == 5
+    assert [(item.title, item.position) for item in updated_board.columns] == [
+        ("Backlog", 0),
+        ("Research", 1),
+        ("In Progress", 2),
+        ("Review", 3),
+        ("Done", 4),
+    ]
+
+
+def test_card_create_read_update_delete_and_order(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    column = board.columns[0]
+
+    first = database.create_card(column.id, "First", "Details")
+    second = database.create_card(column.id, "Second")
+    third = database.create_card(column.id, "Third")
+    assert database.get_card(first.id) == first
+
+    updated = database.update_card(second.id, "Updated", "Updated details")
+    assert updated is not None
+    assert (updated.title, updated.details, updated.position) == (
+        "Updated",
+        "Updated details",
+        1,
+    )
+
+    assert database.delete_card(second.id)
+    assert not database.delete_card(second.id)
+    assert database.get_card(second.id) is None
+
+    updated_board = database.get_board(board.id)
+    assert updated_board is not None
+    remaining = updated_board.columns[0].cards
+    assert [card.title for card in remaining] == ["First", "Third"]
+    assert [card.position for card in remaining] == [0, 1]
+    assert database.get_card(third.id) == remaining[1]
+
+
+def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    source, target = board.columns[:2]
+
+    first = database.create_card(source.id, "First")
+    moving = database.create_card(source.id, "Moving")
+    last = database.create_card(source.id, "Last")
+    target_first = database.create_card(target.id, "Target first")
+    target_last = database.create_card(target.id, "Target last")
+
+    moved = database.move_card(moving.id, target.id, position=1)
+    assert moved is not None
+    assert (moved.column_id, moved.position) == (target.id, 1)
+
+    board_after_move = database.get_board(board.id)
+    assert board_after_move is not None
+    assert [card.title for card in board_after_move.columns[0].cards] == [
+        first.title,
+        last.title,
+    ]
+    assert [card.title for card in board_after_move.columns[1].cards] == [
+        target_first.title,
+        moving.title,
+        target_last.title,
+    ]
+    assert [card.position for card in board_after_move.columns[1].cards] == [0, 1, 2]
+
+    reordered = database.move_card(moving.id, target.id, position=0)
+    assert reordered is not None
+    assert reordered.position == 0
+
+    board_after_reorder = database.get_board(board.id)
+    assert board_after_reorder is not None
+    assert [card.title for card in board_after_reorder.columns[1].cards] == [
+        moving.title,
+        target_first.title,
+        target_last.title,
+    ]
+
+
+def test_board_and_user_delete_cascade(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    card = database.create_card(board.columns[0].id, "Delete with board")
+
+    assert database.delete_board(board.id)
+    assert database.get_board(board.id) is None
+    assert database.get_card(card.id) is None
+
+    replacement = database.create_board(user.id)
+    assert database.update_user(user.id, "renamed") == type(user)(user.id, "renamed")
+    assert database.delete_user(user.id)
+    assert database.get_user(user.id) is None
+    assert database.get_board(replacement.id) is None

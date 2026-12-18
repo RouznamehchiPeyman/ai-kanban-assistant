@@ -1,0 +1,78 @@
+{
+  "database": "SQLite",
+  "version": 1,
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        { "name": "id", "type": "TEXT", "primary_key": true, "nullable": false },
+        { "name": "username", "type": "TEXT", "unique": true, "nullable": false }
+      ]
+    },
+    {
+      "name": "boards",
+      "columns": [
+        { "name": "id", "type": "TEXT", "primary_key": true, "nullable": false },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "nullable": false,
+          "unique": true,
+          "references": { "table": "users", "column": "id", "on_delete": "CASCADE" }
+        }
+      ]
+    },
+    {
+      "name": "columns",
+      "columns": [
+        { "name": "id", "type": "TEXT", "primary_key": true, "nullable": false },
+        {
+          "name": "board_id",
+          "type": "TEXT",
+          "nullable": false,
+          "references": { "table": "boards", "column": "id", "on_delete": "CASCADE" }
+        },
+        { "name": "title", "type": "TEXT", "nullable": false },
+        {
+          "name": "position",
+          "type": "INTEGER",
+          "nullable": false,
+          "check": "0 <= position <= 4"
+        }
+      ],
+      "unique_constraints": [["board_id", "position"]]
+    },
+    {
+      "name": "cards",
+      "columns": [
+        { "name": "id", "type": "TEXT", "primary_key": true, "nullable": false },
+        {
+          "name": "column_id",
+          "type": "TEXT",
+          "nullable": false,
+          "references": { "table": "columns", "column": "id", "on_delete": "CASCADE" }
+        },
+        { "name": "title", "type": "TEXT", "nullable": false },
+        { "name": "details", "type": "TEXT", "nullable": false, "default": "" },
+        {
+          "name": "position",
+          "type": "INTEGER",
+          "nullable": false,
+          "check": "position >= 0"
+        }
+      ],
+      "unique_constraints": [["column_id", "position"]]
+    }
+  ],
+  "relationships": [
+    { "from": "boards.user_id", "to": "users.id", "cardinality": "many-to-one" },
+    { "from": "columns.board_id", "to": "boards.id", "cardinality": "many-to-one" },
+    { "from": "cards.column_id", "to": "columns.id", "cardinality": "many-to-one" }
+  ],
+  "rules": [
+    "A user can own at most one board, enforced by the unique constraint on boards.user_id.",
+    "A board is created with five columns at positions 0 through 4. The model supports renaming these columns but not adding or removing them.",
+    "Cards are ordered within a column by position, starting at 0; moving or deleting a card compacts affected positions.",
+    "Deleting a user, board, or column cascades to its dependent rows."
+  ]
+}

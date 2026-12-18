@@ -1,0 +1,390 @@
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+import sqlite3
+from typing import Iterator
+from uuid import uuid4
+
+DATABASE_PATH = Path(__file__).parent / "data" / "kanban.sqlite3"
+DEFAULT_COLUMN_TITLES = ("Backlog", "Discovery", "In Progress", "Review", "Done")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS boards (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS columns (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 4),
+    UNIQUE (board_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS cards (
+    id TEXT PRIMARY KEY,
+    column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL CHECK (position >= 0),
+    UNIQUE (column_id, position)
+);
+"""
+
+
+@dataclass
+class User:
+    id: str
+    username: str
+
+
+@dataclass
+class Card:
+    id: str
+    column_id: str
+    title: str
+    details: str
+    position: int
+
+
+@dataclass
+class Column:
+    id: str
+    title: str
+    position: int
+    cards: list[Card]
+
+
+@dataclass
+class Board:
+    id: str
+    user_id: str
+    columns: list[Column]
+
+
+class BoardDatabase:
+    def __init__(self, path: Path = DATABASE_PATH):
+        self.path = Path(path)
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connection() as connection:
+            connection.executescript(SCHEMA)
+
+    def create_user(self, username: str) -> User:
+        user = User(id=str(uuid4()), username=username)
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO users (id, username) VALUES (?, ?)",
+                (user.id, user.username),
+            )
+        return user
+
+    def get_user(self, user_id: str) -> User | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, username FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            return self._user_from_row(row)
+
+    def update_user(self, user_id: str, username: str) -> User | None:
+        with self._connection() as connection:
+            result = connection.execute(
+                "UPDATE users SET username = ? WHERE id = ?",
+                (username, user_id),
+            )
+            if result.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT id, username FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            return self._user_from_row(row)
+
+    def delete_user(self, user_id: str) -> bool:
+        with self._connection() as connection:
+            result = connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            return result.rowcount > 0
+
+    def create_board(self, user_id: str) -> Board:
+        board_id = str(uuid4())
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO boards (id, user_id) VALUES (?, ?)",
+                (board_id, user_id),
+            )
+            for position, title in enumerate(DEFAULT_COLUMN_TITLES):
+                connection.execute(
+                    """
+                    INSERT INTO columns (id, board_id, title, position)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (str(uuid4()), board_id, title, position),
+                )
+            board = self._get_board(connection, board_id)
+            assert board is not None
+            return board
+
+    def get_board(self, board_id: str) -> Board | None:
+        with self._connection() as connection:
+            return self._get_board(connection, board_id)
+
+    def delete_board(self, board_id: str) -> bool:
+        with self._connection() as connection:
+            result = connection.execute("DELETE FROM boards WHERE id = ?", (board_id,))
+            return result.rowcount > 0
+
+    def rename_column(self, board_id: str, column_id: str, title: str) -> bool:
+        with self._connection() as connection:
+            result = connection.execute(
+                "UPDATE columns SET title = ? WHERE id = ? AND board_id = ?",
+                (title, column_id, board_id),
+            )
+            return result.rowcount > 0
+
+    def create_card(
+        self, column_id: str, title: str, details: str = ""
+    ) -> Card:
+        card_id = str(uuid4())
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 AS next_position "
+                "FROM cards WHERE column_id = ?",
+                (column_id,),
+            ).fetchone()
+            position = row["next_position"]
+            connection.execute(
+                """
+                INSERT INTO cards (id, column_id, title, details, position)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (card_id, column_id, title, details, position),
+            )
+            row = connection.execute(
+                "SELECT id, column_id, title, details, position "
+                "FROM cards WHERE id = ?",
+                (card_id,),
+            ).fetchone()
+            card = self._card_from_row(row)
+            assert card is not None
+            return card
+
+    def get_card(self, card_id: str) -> Card | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, column_id, title, details, position "
+                "FROM cards WHERE id = ?",
+                (card_id,),
+            ).fetchone()
+            return self._card_from_row(row)
+
+    def update_card(self, card_id: str, title: str, details: str) -> Card | None:
+        with self._connection() as connection:
+            result = connection.execute(
+                "UPDATE cards SET title = ?, details = ? WHERE id = ?",
+                (title, details, card_id),
+            )
+            if result.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT id, column_id, title, details, position "
+                "FROM cards WHERE id = ?",
+                (card_id,),
+            ).fetchone()
+            return self._card_from_row(row)
+
+    def delete_card(self, card_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT column_id, position FROM cards WHERE id = ?", (card_id,)
+            ).fetchone()
+            if row is None:
+                return False
+
+            column_id = row["column_id"]
+            connection.execute("DELETE FROM cards WHERE id = ?", (card_id,))
+            remaining_ids = [
+                item["id"]
+                for item in connection.execute(
+                    "SELECT id FROM cards WHERE column_id = ? ORDER BY position",
+                    (column_id,),
+                )
+            ]
+            self._rewrite_card_order(connection, column_id, remaining_ids)
+            return True
+
+    def move_card(
+        self, card_id: str, target_column_id: str, position: int | None = None
+    ) -> Card | None:
+        with self._connection() as connection:
+            card_row = connection.execute(
+                "SELECT id, column_id, position FROM cards WHERE id = ?",
+                (card_id,),
+            ).fetchone()
+            target_row = connection.execute(
+                "SELECT board_id FROM columns WHERE id = ?", (target_column_id,)
+            ).fetchone()
+            if card_row is None or target_row is None:
+                return None
+
+            source_column_id = card_row["column_id"]
+            source_board = connection.execute(
+                "SELECT board_id FROM columns WHERE id = ?", (source_column_id,)
+            ).fetchone()
+            if source_board is None:
+                return None
+            if source_board["board_id"] != target_row["board_id"]:
+                return None
+
+            source_ids = [
+                row["id"]
+                for row in connection.execute(
+                    "SELECT id FROM cards WHERE column_id = ? ORDER BY position",
+                    (source_column_id,),
+                )
+            ]
+            if source_column_id == target_column_id:
+                source_ids.remove(card_id)
+                insert_at = self._bounded_position(position, len(source_ids))
+                source_ids.insert(insert_at, card_id)
+                self._rewrite_card_order(connection, source_column_id, source_ids)
+            else:
+                target_ids = [
+                    row["id"]
+                    for row in connection.execute(
+                        "SELECT id FROM cards WHERE column_id = ? ORDER BY position",
+                        (target_column_id,),
+                    )
+                ]
+                source_ids.remove(card_id)
+                insert_at = self._bounded_position(position, len(target_ids))
+                target_ids.insert(insert_at, card_id)
+
+                max_position = connection.execute(
+                    "SELECT COALESCE(MAX(position), 0) FROM cards "
+                    "WHERE column_id IN (?, ?)",
+                    (source_column_id, target_column_id),
+                ).fetchone()[0]
+                offset = max_position + len(source_ids) + len(target_ids) + 1
+                connection.execute(
+                    "UPDATE cards SET position = position + ? "
+                    "WHERE column_id IN (?, ?)",
+                    (offset, source_column_id, target_column_id),
+                )
+                connection.execute(
+                    "UPDATE cards SET column_id = ?, position = ? WHERE id = ?",
+                    (target_column_id, offset + max_position + 1, card_id),
+                )
+                self._set_card_positions(connection, source_column_id, source_ids)
+                self._set_card_positions(connection, target_column_id, target_ids)
+
+            row = connection.execute(
+                "SELECT id, column_id, title, details, position "
+                "FROM cards WHERE id = ?",
+                (card_id,),
+            ).fetchone()
+            return self._card_from_row(row)
+
+    @staticmethod
+    def _bounded_position(position: int | None, length: int) -> int:
+        if position is None:
+            return length
+        return max(0, min(position, length))
+
+    @staticmethod
+    def _set_card_positions(
+        connection: sqlite3.Connection, column_id: str, card_ids: list[str]
+    ) -> None:
+        for position, card_id in enumerate(card_ids):
+            connection.execute(
+                "UPDATE cards SET position = ? WHERE id = ? AND column_id = ?",
+                (position, card_id, column_id),
+            )
+
+    @classmethod
+    def _rewrite_card_order(
+        cls, connection: sqlite3.Connection, column_id: str, card_ids: list[str]
+    ) -> None:
+        row = connection.execute(
+            "SELECT COALESCE(MAX(position), 0) FROM cards WHERE column_id = ?",
+            (column_id,),
+        ).fetchone()
+        offset = row[0] + len(card_ids) + 1
+        connection.execute(
+            "UPDATE cards SET position = position + ? WHERE column_id = ?",
+            (offset, column_id),
+        )
+        cls._set_card_positions(connection, column_id, card_ids)
+
+    @classmethod
+    def _get_board(
+        cls, connection: sqlite3.Connection, board_id: str
+    ) -> Board | None:
+        board_row = connection.execute(
+            "SELECT id, user_id FROM boards WHERE id = ?", (board_id,)
+        ).fetchone()
+        if board_row is None:
+            return None
+
+        columns: list[Column] = []
+        column_rows = connection.execute(
+            "SELECT id, title, position FROM columns "
+            "WHERE board_id = ? ORDER BY position",
+            (board_id,),
+        )
+        for column_row in column_rows:
+            card_rows = connection.execute(
+                "SELECT id, column_id, title, details, position FROM cards "
+                "WHERE column_id = ? ORDER BY position",
+                (column_row["id"],),
+            )
+            columns.append(
+                Column(
+                    id=column_row["id"],
+                    title=column_row["title"],
+                    position=column_row["position"],
+                    cards=[cls._card_from_row(row) for row in card_rows],
+                )
+            )
+        return Board(
+            id=board_row["id"],
+            user_id=board_row["user_id"],
+            columns=columns,
+        )
+
+    @staticmethod
+    def _user_from_row(row: sqlite3.Row | None) -> User | None:
+        if row is None:
+            return None
+        return User(id=row["id"], username=row["username"])
+
+    @staticmethod
+    def _card_from_row(row: sqlite3.Row | None) -> Card | None:
+        if row is None:
+            return None
+        return Card(
+            id=row["id"],
+            column_id=row["column_id"],
+            title=row["title"],
+            details=row["details"],
+            position=row["position"],
+        )
