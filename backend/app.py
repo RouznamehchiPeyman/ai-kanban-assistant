@@ -2,10 +2,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Response, status
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
 
-from database import BoardDatabase
+from database import Board, BoardDatabase, Card
 
 database = BoardDatabase()
 
@@ -18,6 +19,135 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Project Management MVP", lifespan=lifespan)
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+class ColumnRenameRequest(BaseModel):
+    title: str
+
+
+class CardCreateRequest(BaseModel):
+    title: str
+    details: str = ""
+
+
+class CardUpdateRequest(BaseModel):
+    title: str
+    details: str
+
+
+class CardMoveRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    column_id: str = Field(alias="columnId")
+    position: int | None = Field(default=None, ge=0)
+
+
+def _board_for_username(username: str) -> Board:
+    user = database.get_user_by_username(username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    board = database.get_board_for_user(user.id)
+    if board is None:
+        raise HTTPException(status_code=404, detail="Board not found")
+    return board
+
+
+def _board_json(board: Board) -> dict[str, object]:
+    cards: dict[str, dict[str, str]] = {}
+    columns: list[dict[str, object]] = []
+    for column in board.columns:
+        columns.append(
+            {
+                "id": column.id,
+                "title": column.title,
+                "cardIds": [card.id for card in column.cards],
+            }
+        )
+        for card in column.cards:
+            cards[card.id] = {
+                "id": card.id,
+                "title": card.title,
+                "details": card.details,
+            }
+    return {"columns": columns, "cards": cards}
+
+
+def _card_json(card: Card) -> dict[str, str]:
+    return {"id": card.id, "title": card.title, "details": card.details}
+
+
+@app.get("/api/users/{username}/board")
+async def read_board(username: str) -> dict[str, object]:
+    return _board_json(_board_for_username(username))
+
+
+@app.patch("/api/users/{username}/board/columns/{column_id}")
+async def rename_board_column(
+    username: str, column_id: str, request: ColumnRenameRequest
+) -> dict[str, str]:
+    board = _board_for_username(username)
+    if not database.rename_column(board.id, column_id, request.title):
+        raise HTTPException(status_code=404, detail="Column not found")
+    return {"id": column_id, "title": request.title}
+
+
+@app.post(
+    "/api/users/{username}/board/columns/{column_id}/cards",
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_board_card(
+    username: str, column_id: str, request: CardCreateRequest
+) -> dict[str, str]:
+    board = _board_for_username(username)
+    if column_id not in {column.id for column in board.columns}:
+        raise HTTPException(status_code=404, detail="Column not found")
+    card = database.create_card(column_id, request.title, request.details)
+    return _card_json(card)
+
+
+@app.patch("/api/users/{username}/board/cards/{card_id}")
+async def update_board_card(
+    username: str, card_id: str, request: CardUpdateRequest
+) -> dict[str, str]:
+    board = _board_for_username(username)
+    card = database.get_card(card_id)
+    if card is None or card.column_id not in {column.id for column in board.columns}:
+        raise HTTPException(status_code=404, detail="Card not found")
+    updated = database.update_card(card_id, request.title, request.details)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Card not found")
+    return _card_json(updated)
+
+
+@app.patch("/api/users/{username}/board/cards/{card_id}/move")
+async def move_board_card(
+    username: str, card_id: str, request: CardMoveRequest
+) -> dict[str, str]:
+    board = _board_for_username(username)
+    column_ids = {column.id for column in board.columns}
+    card = database.get_card(card_id)
+    if card is None or card.column_id not in column_ids:
+        raise HTTPException(status_code=404, detail="Card not found")
+    if request.column_id not in column_ids:
+        raise HTTPException(status_code=404, detail="Column not found")
+    moved = database.move_card(card_id, request.column_id, request.position)
+    if moved is None:
+        raise HTTPException(status_code=404, detail="Card or column not found")
+    return _card_json(moved)
+
+
+@app.delete(
+    "/api/users/{username}/board/cards/{card_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_board_card(username: str, card_id: str) -> Response:
+    board = _board_for_username(username)
+    card = database.get_card(card_id)
+    if card is None or card.column_id not in {column.id for column in board.columns}:
+        raise HTTPException(status_code=404, detail="Card not found")
+    if not database.delete_card(card_id):
+        raise HTTPException(status_code=404, detail="Card not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/api/hello")

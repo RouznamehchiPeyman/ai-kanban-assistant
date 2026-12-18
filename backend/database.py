@@ -7,6 +7,34 @@ from uuid import uuid4
 
 DATABASE_PATH = Path(__file__).parent / "data" / "kanban.sqlite3"
 DEFAULT_COLUMN_TITLES = ("Backlog", "Discovery", "In Progress", "Review", "Done")
+DEMO_CARDS = (
+    (
+        (
+            "Align roadmap themes",
+            "Draft quarterly themes with impact statements and metrics.",
+        ),
+        (
+            "Gather customer signals",
+            "Review support tags, sales notes, and churn feedback.",
+        ),
+    ),
+    (("Prototype analytics view", "Sketch initial dashboard layout and key drill-downs."),),
+    (
+        (
+            "Refine status language",
+            "Standardize column labels and tone across the board.",
+        ),
+        ("Design card layout", "Add hierarchy and spacing for scanning dense lists."),
+    ),
+    (("QA micro-interactions", "Verify hover, focus, and loading states."),),
+    (
+        (
+            "Ship marketing page",
+            "Final copy approved and asset pack delivered.",
+        ),
+        ("Close onboarding sprint", "Document release notes and share internally."),
+    ),
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -86,10 +114,13 @@ class BoardDatabase:
         finally:
             connection.close()
 
-    def initialize(self) -> None:
+    def initialize(self, seed_demo: bool = True) -> None:
+        is_new_database = not self.path.exists()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
             connection.executescript(SCHEMA)
+            if is_new_database and seed_demo:
+                self._seed_demo(connection)
 
     def create_user(self, username: str) -> User:
         user = User(id=str(uuid4()), username=username)
@@ -104,6 +135,13 @@ class BoardDatabase:
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT id, username FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            return self._user_from_row(row)
+
+    def get_user_by_username(self, username: str) -> User | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, username FROM users WHERE username = ?", (username,)
             ).fetchone()
             return self._user_from_row(row)
 
@@ -147,6 +185,15 @@ class BoardDatabase:
     def get_board(self, board_id: str) -> Board | None:
         with self._connection() as connection:
             return self._get_board(connection, board_id)
+
+    def get_board_for_user(self, user_id: str) -> Board | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id FROM boards WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return self._get_board(connection, row["id"])
 
     def delete_board(self, board_id: str) -> bool:
         with self._connection() as connection:
@@ -370,6 +417,42 @@ class BoardDatabase:
             user_id=board_row["user_id"],
             columns=columns,
         )
+
+    @staticmethod
+    def _seed_demo(connection: sqlite3.Connection) -> None:
+        user_id = str(uuid4())
+        board_id = str(uuid4())
+        connection.execute(
+            "INSERT INTO users (id, username) VALUES (?, ?)", (user_id, "user")
+        )
+        connection.execute(
+            "INSERT INTO boards (id, user_id) VALUES (?, ?)", (board_id, user_id)
+        )
+        for column_position, (title, cards) in enumerate(
+            zip(DEFAULT_COLUMN_TITLES, DEMO_CARDS, strict=True)
+        ):
+            column_id = str(uuid4())
+            connection.execute(
+                """
+                INSERT INTO columns (id, board_id, title, position)
+                VALUES (?, ?, ?, ?)
+                """,
+                (column_id, board_id, title, column_position),
+            )
+            for card_position, (card_title, details) in enumerate(cards):
+                connection.execute(
+                    """
+                    INSERT INTO cards (id, column_id, title, details, position)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid4()),
+                        column_id,
+                        card_title,
+                        details,
+                        card_position,
+                    ),
+                )
 
     @staticmethod
     def _user_from_row(row: sqlite3.Row | None) -> User | None:

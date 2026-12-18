@@ -8,8 +8,24 @@ from database import BoardDatabase, DEFAULT_COLUMN_TITLES
 @pytest.fixture
 def database(tmp_path):
     database = BoardDatabase(tmp_path / "nested" / "test.sqlite3")
-    database.initialize()
+    database.initialize(seed_demo=False)
     return database
+
+
+def test_initialize_seeds_demo_board_once_when_database_is_missing(tmp_path) -> None:
+    database = BoardDatabase(tmp_path / "nested" / "test.sqlite3")
+
+    database.initialize()
+    user = database.get_user_by_username("user")
+    assert user is not None
+    board = database.get_board_for_user(user.id)
+    assert board is not None
+    assert len(board.columns) == 5
+    assert sum(len(column.cards) for column in board.columns) == 8
+
+    database.initialize()
+    assert database.get_user_by_username("user") == user
+    assert database.get_board_for_user(user.id) == board
 
 
 def test_initialize_creates_sqlite_schema(database) -> None:
@@ -28,6 +44,9 @@ def test_initialize_creates_sqlite_schema(database) -> None:
             "PRAGMA foreign_key_list(cards)"
         ).fetchall()
         assert any(row[2] == "columns" and row[6] == "CASCADE" for row in foreign_keys)
+
+    with database._connection() as connection:
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
 
 def test_user_and_board_create_read_and_fixed_column_count(database) -> None:
@@ -130,6 +149,7 @@ def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
         first.title,
         last.title,
     ]
+    assert [card.position for card in board_after_move.columns[0].cards] == [0, 1]
     assert [card.title for card in board_after_move.columns[1].cards] == [
         target_first.title,
         moving.title,
@@ -147,6 +167,11 @@ def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
         moving.title,
         target_first.title,
         target_last.title,
+    ]
+    assert [card.position for card in board_after_reorder.columns[1].cards] == [
+        0,
+        1,
+        2,
     ]
 
 

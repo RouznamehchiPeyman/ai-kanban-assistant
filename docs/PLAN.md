@@ -97,7 +97,7 @@ Tests:
 - [x] Define schema validation cases.
 - [x] Define cases for one board per user and card movement.
 - [x] Define cases for column renaming and fixed column count.
-- [ ] Obtain user sign-off on the schema before starting Part 6.
+- [x] Obtain user sign-off on the schema before starting Part 6.
 
 Success criteria:
 - The schema is small, complete, and represents the current board.
@@ -105,23 +105,23 @@ Success criteria:
 - The user signs off on the schema before backend implementation.
 
 Approval gate:
-- [ ] Schema approval pending. Do not start Part 6 until approved.
+- [x] Schema approved by the user.
 
 ## Part 6: Kanban backend API
 
-- [ ] Create SQLite models or a small data access layer.
-- [ ] Create the database and seed data on first startup.
-- [ ] Add routes to read and update a user's board.
-- [ ] Support column renaming and card create, edit, move, and delete operations.
-- [ ] Enforce one board and five fixed columns per MVP user.
-- [ ] Keep API request and response shapes aligned with the frontend board model.
+- [x] Create SQLite models or a small data access layer.
+- [x] Create the database and seed data on first startup.
+- [x] Add routes to read and update a user's board.
+- [x] Support column renaming and card create, edit, move, and delete operations.
+- [x] Enforce one board and five fixed columns per MVP user.
+- [x] Keep API request and response shapes aligned with the frontend board model.
 
 Tests:
-- [ ] Test database creation and seeding.
-- [ ] Test read, create, edit, rename, move, and delete operations.
-- [ ] Test invalid identifiers and invalid card/column operations.
-- [ ] Test isolation between users.
-- [ ] Test one-board-per-user behavior.
+- [x] Test database creation and seeding.
+- [x] Test read, create, edit, rename, move, and delete operations.
+- [x] Test invalid identifiers and invalid card/column operations.
+- [x] Test isolation between users.
+- [x] Test one-board-per-user behavior.
 
 Success criteria:
 - A clean database creates successfully.
