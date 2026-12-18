@@ -151,16 +151,16 @@ Success criteria:
 
 ## Part 8: OpenAI connectivity
 
-- [ ] Add the official OpenAI Python SDK to the backend.
-- [ ] Read `OPENAI_API_KEY` from the project-root `.env` file; keep `.env` gitignored and add `.env.example` with an empty key placeholder.
-- [ ] Read the model from `OPENAI_MODEL`, defaulting to `gpt-6.1-terra`.
-- [ ] Add a backend connectivity endpoint or test-only command.
-- [ ] Add timeout and basic HTTP error handling.
+- [x] Add the official OpenAI Python SDK to the backend.
+- [x] Read `OPENAI_API_KEY` from the project-root `.env` file; keep `.env` gitignored and add `.env.example` with an empty key placeholder.
+- [x] Read the model from `OPENAI_MODEL`, defaulting to `gpt-6.1-terra`.
+- [x] Add a backend connectivity endpoint or test-only command.
+- [x] Add timeout and basic HTTP error handling.
 
 Tests:
-- [ ] Test request construction with a mocked OpenAI response.
-- [ ] Test API-key-missing behavior.
-- [ ] Test timeout and OpenAI API error handling.
+- [x] Test request construction with a mocked OpenAI response.
+- [x] Test API-key-missing behavior.
+- [x] Test timeout and OpenAI API error handling.
 - [ ] Perform a live `2 + 2` connectivity check when an API key is available.
 
 Success criteria:

@@ -7,6 +7,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from database import Board, BoardDatabase, Card
+from openai_client import (
+    MissingOpenAIAPIKeyError,
+    OpenAIRequestError,
+    OpenAITimeoutError,
+    check_openai,
+)
 
 database = BoardDatabase()
 
@@ -153,6 +159,19 @@ async def delete_board_card(username: str, card_id: str) -> Response:
 @app.get("/api/hello")
 async def hello() -> dict[str, str]:
     return {"message": "Hello from FastAPI"}
+
+
+@app.get("/api/ai/check")
+async def openai_connectivity_check() -> dict[str, str]:
+    try:
+        answer = await check_openai()
+    except MissingOpenAIAPIKeyError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except OpenAITimeoutError as error:
+        raise HTTPException(status_code=504, detail=str(error)) from error
+    except OpenAIRequestError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return {"answer": answer}
 
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
