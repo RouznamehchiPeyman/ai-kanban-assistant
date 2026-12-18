@@ -57,7 +57,7 @@ Success criteria:
 
 Tests:
 - [x] Run frontend unit tests.
-- [ ] Run Playwright tests against the Docker-served site.
+- [x] Run Playwright tests against the Docker-served site.
 - [x] Verify the static build contains no server-only runtime dependency.
 
 Success criteria:
