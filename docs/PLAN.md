@@ -67,18 +67,18 @@ Success criteria:
 
 ## Part 4: Dummy sign-in
 
-- [ ] Add a login view that is shown before the board.
-- [ ] Accept only the dummy credentials `user` and `password`.
-- [ ] Add a simple signed-in state without adding unnecessary authentication infrastructure.
-- [ ] Add a logout action that returns to the login view.
-- [ ] Preserve the board state only in the existing frontend session until persistence is introduced.
+- [x] Add a login view that is shown before the board.
+- [x] Accept only the dummy credentials `user` and `password`.
+- [x] Add a simple signed-in state without adding unnecessary authentication infrastructure.
+- [x] Add a logout action that returns to the login view.
+- [x] Preserve the board state only in the existing frontend session until persistence is introduced.
 
 Tests:
-- [ ] Reject incorrect usernames and passwords.
-- [ ] Accept the dummy credentials.
-- [ ] Verify board access is hidden before login.
-- [ ] Verify logout prevents board access until login succeeds again.
-- [ ] Verify login and logout UI behavior in Playwright.
+- [x] Reject incorrect usernames and passwords.
+- [x] Accept the dummy credentials.
+- [x] Verify board access is hidden before login.
+- [x] Verify logout prevents board access until login succeeds again.
+- [x] Verify login and logout UI behavior in Playwright.
 
 Success criteria:
 - An unauthenticated user sees login rather than the board.

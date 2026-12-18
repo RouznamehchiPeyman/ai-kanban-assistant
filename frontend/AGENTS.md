@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This directory contains the existing Next.js Kanban demo. It is a client-side MVP before Docker, authentication, API persistence, and AI features are integrated.
+This directory contains the Next.js Kanban MVP. The board and dummy sign-in are client-side only; API persistence and AI features are not integrated yet.
 
 ## Structure
 
@@ -19,10 +19,11 @@ This directory contains the existing Next.js Kanban demo. It is a client-side MV
 ## Current behavior
 
 - The board has five fixed demo columns: Backlog, Discovery, In Progress, Review, and Done.
+- A login view gates the board and accepts only the dummy credentials `user` / `password`; sign-in state is held in React memory.
 - Column titles are editable with controlled inputs.
 - Cards support drag and drop, reordering, cross-column movement, creation, and removal.
 - `@dnd-kit/core` and `@dnd-kit/sortable` implement drag and drop.
-- Board state is held only in React state in `KanbanBoard`; it does not persist or call a backend.
+- Board state and sign-in state are held only in React state in `KanbanBoard`; they do not persist or call a backend. Signing out hides the board while preserving its in-session state.
 - Demo data is exported as `initialData` from `src/lib/kanban.ts`.
 
 ## Stack

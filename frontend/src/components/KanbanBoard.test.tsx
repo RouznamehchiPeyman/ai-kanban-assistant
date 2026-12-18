@@ -4,14 +4,78 @@ import { KanbanBoard } from "@/components/KanbanBoard";
 
 const getFirstColumn = () => screen.getAllByTestId(/column-/i)[0];
 
+const signIn = async (username = "user", password = "password") => {
+  await userEvent.type(screen.getByLabelText("Username"), username);
+  await userEvent.type(screen.getByLabelText("Password"), password);
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+};
+
 describe("KanbanBoard", () => {
-  it("renders five columns", () => {
+  it("rejects an incorrect username", async () => {
     render(<KanbanBoard />);
+
+    await signIn("wrong", "password");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Incorrect username or password."
+    );
+    expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
+  });
+
+  it("rejects an incorrect password", async () => {
+    render(<KanbanBoard />);
+
+    await signIn("user", "wrong");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Incorrect username or password."
+    );
+    expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
+  });
+
+  it("signs in with the dummy credentials and hides the board before sign-in", async () => {
+    render(<KanbanBoard />);
+
+    expect(
+      screen.getByRole("heading", { name: "Sign in to Kanban Studio" })
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
+
+    await signIn();
+
+    expect(screen.getByRole("heading", { name: "Kanban Studio" })).toBeInTheDocument();
+    expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
+  });
+
+  it("logs out and keeps board changes in the frontend session", async () => {
+    render(<KanbanBoard />);
+    await signIn();
+
+    const column = getFirstColumn();
+    await userEvent.click(within(column).getByRole("button", { name: /add a card/i }));
+    await userEvent.type(within(column).getByPlaceholderText("Card title"), "Session card");
+    await userEvent.click(within(column).getByRole("button", { name: /add card/i }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(
+      screen.getByRole("heading", { name: "Sign in to Kanban Studio" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Session card")).not.toBeInTheDocument();
+
+    await signIn();
+
+    expect(screen.getByText("Session card")).toBeInTheDocument();
+  });
+
+  it("renders five columns", async () => {
+    render(<KanbanBoard />);
+    await signIn();
     expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
   });
 
   it("renames a column", async () => {
     render(<KanbanBoard />);
+    await signIn();
     const column = getFirstColumn();
     const input = within(column).getByLabelText("Column title");
     await userEvent.clear(input);
@@ -21,6 +85,7 @@ describe("KanbanBoard", () => {
 
   it("adds and removes a card", async () => {
     render(<KanbanBoard />);
+    await signIn();
     const column = getFirstColumn();
     const addButton = within(column).getByRole("button", {
       name: /add a card/i,
