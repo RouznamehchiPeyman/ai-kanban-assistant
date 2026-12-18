@@ -130,19 +130,19 @@ Success criteria:
 
 ## Part 7: Frontend and backend integration
 
-- [ ] Replace the frontend demo state with API-backed loading and updates.
-- [ ] Add concise loading and API error handling.
-- [ ] Preserve drag and drop, renaming, editing, creating, and deleting behavior.
-- [ ] Synchronize the frontend after successful mutations.
-- [ ] Seed or migrate demo board data for the MVP user.
+- [x] Replace the frontend demo state with API-backed loading and updates.
+- [x] Add concise loading and API error handling.
+- [x] Preserve drag and drop, renaming, editing, creating, and deleting behavior.
+- [x] Synchronize the frontend after successful mutations.
+- [x] Seed or migrate demo board data for the MVP user.
 
 Tests:
-- [ ] Test API loading and mutation through the frontend.
-- [ ] Test page refresh persistence.
-- [ ] Test card movement and editing persist across refresh.
-- [ ] Test column renaming persists across refresh.
-- [ ] Test backend and frontend failures show usable UI feedback.
-- [ ] Run Vitest, Playwright, and backend integration suites.
+- [x] Test API loading and mutation through the frontend.
+- [x] Test page refresh persistence.
+- [x] Test card movement and editing persist across refresh.
+- [x] Test column renaming persists across refresh.
+- [x] Test backend and frontend failures show usable UI feedback.
+- [x] Run Vitest, Playwright, and backend integration suites.
 
 Success criteria:
 - A card or column change survives reload and Docker restart.

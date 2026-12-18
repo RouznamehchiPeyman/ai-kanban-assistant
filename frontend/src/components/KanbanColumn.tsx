@@ -1,3 +1,4 @@
+import { useState } from "react";
 import clsx from "clsx";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -8,9 +9,19 @@ import { NewCardForm } from "@/components/NewCardForm";
 type KanbanColumnProps = {
   column: Column;
   cards: Card[];
-  onRename: (columnId: string, title: string) => void;
-  onAddCard: (columnId: string, title: string, details: string) => void;
+  onRename: (columnId: string, title: string) => Promise<boolean>;
+  onAddCard: (
+    columnId: string,
+    title: string,
+    details: string
+  ) => Promise<boolean>;
   onDeleteCard: (columnId: string, cardId: string) => void;
+  onUpdateCard: (
+    cardId: string,
+    title: string,
+    details: string
+  ) => Promise<boolean>;
+  disabled: boolean;
 };
 
 export const KanbanColumn = ({
@@ -19,8 +30,27 @@ export const KanbanColumn = ({
   onRename,
   onAddCard,
   onDeleteCard,
+  onUpdateCard,
+  disabled,
 }: KanbanColumnProps) => {
-  const { setNodeRef, isOver } = useDroppable({ id: column.id });
+  const [titleDraft, setTitleDraft] = useState(column.title);
+  const { setNodeRef, isOver } = useDroppable({
+    id: column.id,
+    disabled,
+  });
+
+  const saveTitle = async () => {
+    const title = titleDraft.trim();
+    if (!title || title === column.title) {
+      setTitleDraft(column.title);
+      return;
+    }
+
+    const saved = await onRename(column.id, title);
+    if (!saved) {
+      setTitleDraft(column.title);
+    }
+  };
 
   return (
     <section
@@ -40,8 +70,16 @@ export const KanbanColumn = ({
             </span>
           </div>
           <input
-            value={column.title}
-            onChange={(event) => onRename(column.id, event.target.value)}
+            value={titleDraft}
+            onChange={(event) => setTitleDraft(event.target.value)}
+            onBlur={() => void saveTitle()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
+            }}
+            disabled={disabled}
             className="mt-3 w-full bg-transparent font-display text-lg font-semibold text-[var(--navy-dark)] outline-none"
             aria-label="Column title"
           />
@@ -54,6 +92,8 @@ export const KanbanColumn = ({
               key={card.id}
               card={card}
               onDelete={(cardId) => onDeleteCard(column.id, cardId)}
+              onUpdate={onUpdateCard}
+              disabled={disabled}
             />
           ))}
         </SortableContext>
@@ -65,6 +105,7 @@ export const KanbanColumn = ({
       </div>
       <NewCardForm
         onAdd={(title, details) => onAddCard(column.id, title, details)}
+        disabled={disabled}
       />
     </section>
   );

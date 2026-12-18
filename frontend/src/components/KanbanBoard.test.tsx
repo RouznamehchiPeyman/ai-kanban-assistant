@@ -1,6 +1,19 @@
+import { beforeEach, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KanbanBoard } from "@/components/KanbanBoard";
+import { initialData, type BoardData } from "@/lib/kanban";
+
+const api = vi.hoisted(() => ({
+  fetchBoard: vi.fn(),
+  renameColumn: vi.fn(),
+  createCard: vi.fn(),
+  editCard: vi.fn(),
+  moveCard: vi.fn(),
+  deleteCard: vi.fn(),
+}));
+
+vi.mock("@/lib/api", () => api);
 
 const getFirstColumn = () => screen.getAllByTestId(/column-/i)[0];
 
@@ -10,7 +23,33 @@ const signIn = async (username = "user", password = "password") => {
   await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
 };
 
+const loadBoard = async () => {
+  await screen.findAllByTestId(/column-/i);
+};
+
 describe("KanbanBoard", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.fetchBoard.mockResolvedValue(structuredClone(initialData));
+    api.renameColumn.mockResolvedValue(undefined);
+    api.createCard.mockImplementation(
+      async (_columnId: string, title: string, details: string) => ({
+        id: "created-card",
+        title,
+        details,
+      })
+    );
+    api.editCard.mockImplementation(
+      async (cardId: string, title: string, details: string) => ({
+        id: cardId,
+        title,
+        details,
+      })
+    );
+    api.moveCard.mockResolvedValue(undefined);
+    api.deleteCard.mockResolvedValue(undefined);
+  });
+
   it("rejects an incorrect username", async () => {
     render(<KanbanBoard />);
 
@@ -20,6 +59,7 @@ describe("KanbanBoard", () => {
       "Incorrect username or password."
     );
     expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
+    expect(api.fetchBoard).not.toHaveBeenCalled();
   });
 
   it("rejects an incorrect password", async () => {
@@ -31,9 +71,10 @@ describe("KanbanBoard", () => {
       "Incorrect username or password."
     );
     expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
+    expect(api.fetchBoard).not.toHaveBeenCalled();
   });
 
-  it("signs in with the dummy credentials and hides the board before sign-in", async () => {
+  it("loads the board after signing in with the dummy credentials", async () => {
     render(<KanbanBoard />);
 
     expect(
@@ -42,70 +83,162 @@ describe("KanbanBoard", () => {
     expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
 
     await signIn();
+    await loadBoard();
 
     expect(screen.getByRole("heading", { name: "Kanban Studio" })).toBeInTheDocument();
     expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
+    expect(api.fetchBoard).toHaveBeenCalledTimes(1);
   });
 
-  it("logs out and keeps board changes in the frontend session", async () => {
+  it("shows a loading state while the board request is pending", async () => {
+    let resolveBoard!: (board: BoardData) => void;
+    api.fetchBoard.mockReturnValue(
+      new Promise<BoardData>((resolve) => {
+        resolveBoard = resolve;
+      })
+    );
+    render(<KanbanBoard />);
+
+    await signIn();
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading board...");
+
+    resolveBoard(structuredClone(initialData));
+    await loadBoard();
+    expect(screen.queryByText("Loading board...")).not.toBeInTheDocument();
+  });
+
+  it("loads the board again after signing out and back in", async () => {
     render(<KanbanBoard />);
     await signIn();
-
-    const column = getFirstColumn();
-    await userEvent.click(within(column).getByRole("button", { name: /add a card/i }));
-    await userEvent.type(within(column).getByPlaceholderText("Card title"), "Session card");
-    await userEvent.click(within(column).getByRole("button", { name: /add card/i }));
+    await loadBoard();
 
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(
       screen.getByRole("heading", { name: "Sign in to Kanban Studio" })
     ).toBeInTheDocument();
-    expect(screen.queryByText("Session card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
 
     await signIn();
-
-    expect(screen.getByText("Session card")).toBeInTheDocument();
+    await loadBoard();
+    expect(api.fetchBoard).toHaveBeenCalledTimes(2);
   });
 
-  it("renders five columns", async () => {
+  it("shows a clear error and retry action when loading fails", async () => {
+    api.fetchBoard.mockRejectedValueOnce(new Error("API unavailable"));
     render(<KanbanBoard />);
+
     await signIn();
-    expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load your board: API unavailable"
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
-  it("renames a column", async () => {
+  it("renames a column through the API", async () => {
     render(<KanbanBoard />);
     await signIn();
+    await loadBoard();
+
     const column = getFirstColumn();
     const input = within(column).getByLabelText("Column title");
     await userEvent.clear(input);
     await userEvent.type(input, "New Name");
-    expect(input).toHaveValue("New Name");
+    await userEvent.tab();
+
+    expect(await within(column).findByDisplayValue("New Name")).toBeInTheDocument();
+    expect(api.renameColumn).toHaveBeenCalledWith(
+      initialData.columns[0].id,
+      "New Name"
+    );
   });
 
-  it("adds and removes a card", async () => {
+  it("adds a card through the API and deletes it", async () => {
     render(<KanbanBoard />);
     await signIn();
+    await loadBoard();
     const column = getFirstColumn();
-    const addButton = within(column).getByRole("button", {
-      name: /add a card/i,
-    });
-    await userEvent.click(addButton);
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add a card/i })
+    );
+    await userEvent.type(
+      within(column).getByPlaceholderText("Card title"),
+      "New card"
+    );
+    await userEvent.type(within(column).getByPlaceholderText("Details"), "Notes");
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add card/i })
+    );
 
-    const titleInput = within(column).getByPlaceholderText(/card title/i);
-    await userEvent.type(titleInput, "New card");
-    const detailsInput = within(column).getByPlaceholderText(/details/i);
-    await userEvent.type(detailsInput, "Notes");
+    expect(await within(column).findByText("New card")).toBeInTheDocument();
+    expect(api.createCard).toHaveBeenCalledWith(
+      initialData.columns[0].id,
+      "New card",
+      "Notes"
+    );
 
-    await userEvent.click(within(column).getByRole("button", { name: /add card/i }));
-
-    expect(within(column).getByText("New card")).toBeInTheDocument();
-
-    const deleteButton = within(column).getByRole("button", {
-      name: /delete new card/i,
-    });
-    await userEvent.click(deleteButton);
-
+    await userEvent.click(
+      within(column).getByRole("button", { name: "Delete New card" })
+    );
     expect(within(column).queryByText("New card")).not.toBeInTheDocument();
+    expect(api.deleteCard).toHaveBeenCalledWith("created-card");
+  });
+
+  it("edits a card through the API", async () => {
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+
+    const column = getFirstColumn();
+    const card = within(column).getByTestId(
+      `card-${initialData.columns[0].cardIds[0]}`
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: /edit align roadmap themes/i })
+    );
+    await userEvent.clear(within(card).getByLabelText("Edit card title"));
+    await userEvent.type(
+      within(card).getByLabelText("Edit card title"),
+      "Updated roadmap"
+    );
+    await userEvent.clear(within(card).getByLabelText("Edit card details"));
+    await userEvent.type(
+      within(card).getByLabelText("Edit card details"),
+      "Updated details"
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
+
+    expect(await within(card).findByText("Updated roadmap")).toBeInTheDocument();
+    expect(api.editCard).toHaveBeenCalledWith(
+      initialData.columns[0].cardIds[0],
+      "Updated roadmap",
+      "Updated details"
+    );
+  });
+
+  it("keeps the existing card visible and reports a failed save", async () => {
+    api.createCard.mockRejectedValueOnce(new Error("API unavailable"));
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    const column = getFirstColumn();
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add a card/i })
+    );
+    await userEvent.type(
+      within(column).getByPlaceholderText("Card title"),
+      "Unsaved card"
+    );
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add card/i })
+    );
+
+    expect(await screen.findByTestId("api-error")).toHaveTextContent(
+      "Could not save your change: API unavailable"
+    );
+    expect(within(column).queryByText("Unsaved card")).not.toBeInTheDocument();
+    expect(within(column).getByPlaceholderText("Card title")).toHaveValue(
+      "Unsaved card"
+    );
   });
 });
