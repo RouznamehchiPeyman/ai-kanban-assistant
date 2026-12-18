@@ -1,3 +1,4 @@
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +64,17 @@ CREATE TABLE IF NOT EXISTS cards (
     position INTEGER NOT NULL CHECK (position >= 0),
     UNIQUE (column_id, position)
 );
+
+CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user_id_id
+ON ai_chat_messages(user_id, id);
 """
 
 
@@ -96,12 +108,28 @@ class Board:
     columns: list[Column]
 
 
+@dataclass
+class AIChatMessage:
+    role: str
+    content: str
+
+
+class InvalidBoardOperationError(ValueError):
+    pass
+
+
 class BoardDatabase:
     def __init__(self, path: Path = DATABASE_PATH):
         self.path = Path(path)
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(
+        self, existing_connection: sqlite3.Connection | None = None
+    ) -> Iterator[sqlite3.Connection]:
+        if existing_connection is not None:
+            yield existing_connection
+            return
+
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
@@ -200,8 +228,15 @@ class BoardDatabase:
             result = connection.execute("DELETE FROM boards WHERE id = ?", (board_id,))
             return result.rowcount > 0
 
-    def rename_column(self, board_id: str, column_id: str, title: str) -> bool:
-        with self._connection() as connection:
+    def rename_column(
+        self,
+        board_id: str,
+        column_id: str,
+        title: str,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> bool:
+        with self._connection(connection) as connection:
             result = connection.execute(
                 "UPDATE columns SET title = ? WHERE id = ? AND board_id = ?",
                 (title, column_id, board_id),
@@ -209,10 +244,15 @@ class BoardDatabase:
             return result.rowcount > 0
 
     def create_card(
-        self, column_id: str, title: str, details: str = ""
+        self,
+        column_id: str,
+        title: str,
+        details: str = "",
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> Card:
         card_id = str(uuid4())
-        with self._connection() as connection:
+        with self._connection(connection) as connection:
             row = connection.execute(
                 "SELECT COALESCE(MAX(position), -1) + 1 AS next_position "
                 "FROM cards WHERE column_id = ?",
@@ -235,8 +275,10 @@ class BoardDatabase:
             assert card is not None
             return card
 
-    def get_card(self, card_id: str) -> Card | None:
-        with self._connection() as connection:
+    def get_card(
+        self, card_id: str, *, connection: sqlite3.Connection | None = None
+    ) -> Card | None:
+        with self._connection(connection) as connection:
             row = connection.execute(
                 "SELECT id, column_id, title, details, position "
                 "FROM cards WHERE id = ?",
@@ -244,8 +286,15 @@ class BoardDatabase:
             ).fetchone()
             return self._card_from_row(row)
 
-    def update_card(self, card_id: str, title: str, details: str) -> Card | None:
-        with self._connection() as connection:
+    def update_card(
+        self,
+        card_id: str,
+        title: str,
+        details: str,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> Card | None:
+        with self._connection(connection) as connection:
             result = connection.execute(
                 "UPDATE cards SET title = ?, details = ? WHERE id = ?",
                 (title, details, card_id),
@@ -259,8 +308,10 @@ class BoardDatabase:
             ).fetchone()
             return self._card_from_row(row)
 
-    def delete_card(self, card_id: str) -> bool:
-        with self._connection() as connection:
+    def delete_card(
+        self, card_id: str, *, connection: sqlite3.Connection | None = None
+    ) -> bool:
+        with self._connection(connection) as connection:
             row = connection.execute(
                 "SELECT column_id, position FROM cards WHERE id = ?", (card_id,)
             ).fetchone()
@@ -280,9 +331,14 @@ class BoardDatabase:
             return True
 
     def move_card(
-        self, card_id: str, target_column_id: str, position: int | None = None
+        self,
+        card_id: str,
+        target_column_id: str,
+        position: int | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> Card | None:
-        with self._connection() as connection:
+        with self._connection(connection) as connection:
             card_row = connection.execute(
                 "SELECT id, column_id, position FROM cards WHERE id = ?",
                 (card_id,),
@@ -350,6 +406,177 @@ class BoardDatabase:
                 (card_id,),
             ).fetchone()
             return self._card_from_row(row)
+
+    def get_recent_ai_messages(
+        self, user_id: str, limit: int = 10
+    ) -> list[AIChatMessage]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT role, content FROM ai_chat_messages
+                WHERE user_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (user_id, limit),
+            ).fetchall()
+            return [
+                AIChatMessage(role=row["role"], content=row["content"])
+                for row in reversed(rows)
+            ]
+
+    def apply_ai_chat_result(
+        self,
+        user_id: str,
+        board_id: str,
+        operations: Sequence[Mapping[str, object]],
+        user_message: str,
+        assistant_message: str,
+    ) -> Board:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            board_row = connection.execute(
+                "SELECT id FROM boards WHERE id = ? AND user_id = ?",
+                (board_id, user_id),
+            ).fetchone()
+            if board_row is None:
+                raise InvalidBoardOperationError(
+                    "The board does not belong to this user."
+                )
+
+            column_ids = {
+                row["id"]
+                for row in connection.execute(
+                    "SELECT id FROM columns WHERE board_id = ?", (board_id,)
+                )
+            }
+            for operation in operations:
+                operation_type = operation.get("type")
+                if operation_type == "create_card":
+                    column_id = self._required_operation_text(operation, "column_id")
+                    if column_id not in column_ids:
+                        raise self._invalid_operation_id()
+                    self.create_card(
+                        column_id,
+                        self._required_operation_text(operation, "title"),
+                        self._required_operation_text(operation, "details"),
+                        connection=connection,
+                    )
+                elif operation_type == "edit_card":
+                    card = self._board_card(
+                        operation, "card_id", column_ids, connection
+                    )
+                    updated = self.update_card(
+                        card.id,
+                        self._required_operation_text(operation, "title"),
+                        self._required_operation_text(operation, "details"),
+                        connection=connection,
+                    )
+                    if updated is None:
+                        raise self._invalid_operation_id()
+                elif operation_type == "move_card":
+                    card = self._board_card(
+                        operation, "card_id", column_ids, connection
+                    )
+                    column_id = self._required_operation_text(operation, "column_id")
+                    if column_id not in column_ids:
+                        raise self._invalid_operation_id()
+                    position = operation.get("position")
+                    if position is not None and (
+                        not isinstance(position, int)
+                        or isinstance(position, bool)
+                        or position < 0
+                    ):
+                        raise self._invalid_operation()
+                    moved = self.move_card(
+                        card.id,
+                        column_id,
+                        position,
+                        connection=connection,
+                    )
+                    if moved is None:
+                        raise self._invalid_operation_id()
+                elif operation_type == "delete_card":
+                    card = self._board_card(
+                        operation, "card_id", column_ids, connection
+                    )
+                    if not self.delete_card(card.id, connection=connection):
+                        raise self._invalid_operation_id()
+                elif operation_type == "rename_column":
+                    column_id = self._required_operation_text(operation, "column_id")
+                    if column_id not in column_ids:
+                        raise self._invalid_operation_id()
+                    if not self.rename_column(
+                        board_id,
+                        column_id,
+                        self._required_operation_text(operation, "title"),
+                        connection=connection,
+                    ):
+                        raise self._invalid_operation_id()
+                else:
+                    raise self._invalid_operation()
+
+            self.save_ai_chat_message(
+                user_id, "user", user_message, connection=connection
+            )
+            self.save_ai_chat_message(
+                user_id, "assistant", assistant_message, connection=connection
+            )
+            board = self._get_board(connection, board_id)
+            if board is None:
+                raise InvalidBoardOperationError("The user's board no longer exists.")
+            return board
+
+    def save_ai_chat_message(
+        self,
+        user_id: str,
+        role: str,
+        content: str,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> None:
+        with self._connection(connection) as connection:
+            connection.execute(
+                """
+                INSERT INTO ai_chat_messages (user_id, role, content)
+                VALUES (?, ?, ?)
+                """,
+                (user_id, role, content),
+            )
+
+    def _board_card(
+        self,
+        operation: Mapping[str, object],
+        field: str,
+        column_ids: set[str],
+        connection: sqlite3.Connection,
+    ) -> Card:
+        card_id = self._required_operation_text(operation, field)
+        card = self.get_card(card_id, connection=connection)
+        if card is None or card.column_id not in column_ids:
+            raise self._invalid_operation_id()
+        return card
+
+    @staticmethod
+    def _required_operation_text(
+        operation: Mapping[str, object], field: str
+    ) -> str:
+        value = operation.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise BoardDatabase._invalid_operation()
+        return value
+
+    @staticmethod
+    def _invalid_operation() -> InvalidBoardOperationError:
+        return InvalidBoardOperationError(
+            "The AI returned an invalid board operation."
+        )
+
+    @staticmethod
+    def _invalid_operation_id() -> InvalidBoardOperationError:
+        return InvalidBoardOperationError(
+            "The AI returned an ID outside this user's board."
+        )
 
     @staticmethod
     def _bounded_position(position: int | None, length: int) -> int:

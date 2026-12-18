@@ -169,22 +169,24 @@ Success criteria:
 
 ## Part 9: Board-aware AI structured responses
 
-- [ ] Include the current Kanban JSON in each AI request.
-- [ ] Include the user's current question and recent conversation history.
-- [ ] Define a Structured Output contract containing:
-  - [ ] A response message for the user.
-  - [ ] An optional complete or patch-style board update.
-- [ ] Validate provider output before applying board changes.
-- [ ] Apply returned board updates through the backend data layer.
-- [ ] Persist valid conversation history for the MVP user or board session.
+- [x] Include the current Kanban JSON in each AI request.
+- [x] Include the user's current question and recent conversation history.
+- [x] Define a Structured Output contract containing:
+  - [x] A response message for the user.
+  - [x] An optional complete or patch-style board update.
+- [x] Validate provider output before applying board changes.
+- [x] Apply returned board updates through the backend data layer.
+- [x] Persist valid conversation history for the MVP user or board session.
 
 Tests:
-- [ ] Test chat requests contain board JSON and conversation history.
-- [ ] Test text-only structured responses.
-- [ ] Test create, edit, move, delete, and column rename updates.
-- [ ] Test invalid structured output is rejected.
-- [ ] Test unknown card or column IDs do not corrupt the board.
-- [ ] Test AI output can update multiple cards or columns in one response.
+- [x] Test chat requests contain board JSON and conversation history.
+- [x] Test text-only structured responses.
+- [x] Test create, edit, move, delete, and column rename updates.
+- [x] Test invalid structured output is rejected.
+- [x] Test unknown card or column IDs do not corrupt the board.
+- [x] Test AI output can update multiple cards or columns in one response.
+
+Manual real-API test instructions: [AI_CHAT_TESTING.md](./AI_CHAT_TESTING.md).
 
 Success criteria:
 - The AI receives the full relevant board context.

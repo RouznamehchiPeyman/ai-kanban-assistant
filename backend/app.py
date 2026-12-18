@@ -6,7 +6,12 @@ from fastapi import FastAPI, HTTPException, Response, status
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from database import Board, BoardDatabase, Card
+from ai_chat import (
+    AIChatRequest,
+    InvalidAIOutputError,
+    generate_board_chat_response,
+)
+from database import Board, BoardDatabase, Card, InvalidBoardOperationError
 from openai_client import (
     MissingOpenAIAPIKeyError,
     OpenAIRequestError,
@@ -172,6 +177,59 @@ async def openai_connectivity_check() -> dict[str, str]:
     except OpenAIRequestError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     return {"answer": answer}
+
+
+@app.post("/api/users/{username}/ai/chat")
+async def chat_with_board(
+    username: str, request: AIChatRequest
+) -> dict[str, object]:
+    user = database.get_user_by_username(username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    board = database.get_board_for_user(user.id)
+    if board is None:
+        raise HTTPException(status_code=404, detail="Board not found")
+
+    history = database.get_recent_ai_messages(user.id, limit=10)
+    try:
+        completion = await generate_board_chat_response(
+            _board_json(board),
+            request.message,
+            history,
+        )
+    except MissingOpenAIAPIKeyError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except OpenAITimeoutError as error:
+        raise HTTPException(status_code=504, detail=str(error)) from error
+    except OpenAIRequestError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except InvalidAIOutputError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="The AI returned an invalid response; no changes were applied.",
+        ) from error
+
+    operations = [
+        operation.model_dump() for operation in completion.board_update or []
+    ]
+    try:
+        updated_board = database.apply_ai_chat_result(
+            user.id,
+            board.id,
+            operations,
+            request.message,
+            completion.message,
+        )
+    except InvalidBoardOperationError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{error} No changes were applied.",
+        ) from error
+
+    return {
+        "message": completion.message,
+        "board": _board_json(updated_board),
+    }
 
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

@@ -2,7 +2,11 @@ import sqlite3
 
 import pytest
 
-from database import BoardDatabase, DEFAULT_COLUMN_TITLES
+from database import (
+    BoardDatabase,
+    DEFAULT_COLUMN_TITLES,
+    InvalidBoardOperationError,
+)
 
 
 @pytest.fixture
@@ -179,6 +183,7 @@ def test_board_and_user_delete_cascade(database) -> None:
     user = database.create_user("user")
     board = database.create_board(user.id)
     card = database.create_card(board.columns[0].id, "Delete with board")
+    database.save_ai_chat_message(user.id, "user", "Remember this")
 
     assert database.delete_board(board.id)
     assert database.get_board(board.id) is None
@@ -189,3 +194,56 @@ def test_board_and_user_delete_cascade(database) -> None:
     assert database.delete_user(user.id)
     assert database.get_user(user.id) is None
     assert database.get_board(replacement.id) is None
+    assert database.get_recent_ai_messages(user.id) == []
+
+
+def test_ai_chat_history_is_per_user_and_limited_to_recent_messages(database) -> None:
+    user = database.create_user("user")
+    another_user = database.create_user("another")
+    for index in range(12):
+        role = "user" if index % 2 == 0 else "assistant"
+        database.save_ai_chat_message(user.id, role, f"message-{index}")
+
+    recent = database.get_recent_ai_messages(user.id)
+
+    assert [message.content for message in recent] == [
+        f"message-{index}" for index in range(2, 12)
+    ]
+    assert [message.role for message in recent] == [
+        "user" if index % 2 == 0 else "assistant" for index in range(2, 12)
+    ]
+    assert database.get_recent_ai_messages(another_user.id) == []
+
+
+def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    before = database.get_board(board.id)
+    assert before is not None
+    column = before.columns[0]
+
+    operations = [
+        {
+            "type": "rename_column",
+            "card_id": None,
+            "column_id": column.id,
+            "title": "Changed",
+            "details": None,
+            "position": None,
+        },
+        {
+            "type": "delete_card",
+            "card_id": "not-on-this-board",
+            "column_id": None,
+            "title": None,
+            "details": None,
+            "position": None,
+        },
+    ]
+    with pytest.raises(InvalidBoardOperationError):
+        database.apply_ai_chat_result(
+            user.id, board.id, operations, "Please rename", "Done"
+        )
+
+    assert database.get_board(board.id) == before
+    assert database.get_recent_ai_messages(user.id) == []
