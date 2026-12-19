@@ -232,4 +232,18 @@ async def chat_with_board(
     }
 
 
+@app.get("/api/users/{username}/ai/chat")
+async def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]:
+    user = database.get_user_by_username(username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    messages = database.get_ai_chat_history(user.id)
+    return {
+        "messages": [
+            {"role": message.role, "content": message.content}
+            for message in messages
+        ]
+    }
+
+
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

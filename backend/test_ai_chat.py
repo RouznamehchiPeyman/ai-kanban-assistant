@@ -308,3 +308,31 @@ def test_chat_request_rejects_client_supplied_board(
 
     assert response.status_code == 422
     mocked_client.responses.create.assert_not_awaited()
+
+
+def test_chat_history_endpoint_returns_saved_messages_without_openai(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = database.get_user_by_username("user")
+    assert user is not None
+    database.save_ai_chat_message(user.id, "user", "What is in my backlog?")
+    database.save_ai_chat_message(user.id, "assistant", "There are two cards.")
+    mocked_client = Mock()
+    monkeypatch.setattr(openai_client, "AsyncOpenAI", mocked_client)
+
+    response = client.get("/api/users/user/ai/chat")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "messages": [
+            {"role": "user", "content": "What is in my backlog?"},
+            {"role": "assistant", "content": "There are two cards."},
+        ]
+    }
+    mocked_client.assert_not_called()
+
+
+def test_chat_history_endpoint_rejects_unknown_user(client: TestClient) -> None:
+    response = client.get("/api/users/missing/ai/chat")
+
+    assert response.status_code == 404

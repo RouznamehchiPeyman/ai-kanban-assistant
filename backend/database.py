@@ -425,6 +425,21 @@ class BoardDatabase:
                 for row in reversed(rows)
             ]
 
+    def get_ai_chat_history(self, user_id: str) -> list[AIChatMessage]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT role, content FROM ai_chat_messages
+                WHERE user_id = ?
+                ORDER BY id
+                """,
+                (user_id,),
+            ).fetchall()
+            return [
+                AIChatMessage(role=row["role"], content=row["content"])
+                for row in rows
+            ]
+
     def apply_ai_chat_result(
         self,
         user_id: str,

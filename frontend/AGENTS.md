@@ -10,6 +10,7 @@ This directory contains the Next.js Kanban MVP. The board loads and saves throug
 - `src/app/layout.tsx` defines metadata and loads the display and body fonts.
 - `src/app/globals.css` defines the Tailwind import and project color variables.
 - `src/components/KanbanBoard.tsx` loads the signed-in user's board and coordinates API-backed updates and drag and drop.
+- `src/components/AIChatSidebar.tsx` loads saved chat history, sends AI messages, and requests a board refresh after each reply.
 - `src/components/KanbanColumn.tsx` renders an editable column and new-card form.
 - `src/components/KanbanCard.tsx` renders a sortable card with edit and remove actions.
 - `src/components/KanbanCardPreview.tsx` renders the drag overlay.
@@ -26,6 +27,8 @@ This directory contains the Next.js Kanban MVP. The board loads and saves throug
 - `@dnd-kit/core` and `@dnd-kit/sortable` implement drag and drop.
 - Sign-in state is held in React memory and accepts only `user` / `password`; signing out returns to login.
 - The board is loaded after sign-in from `/api/users/user/board`; successful changes are sent to the API and reflected in React state.
+- The AI chat sidebar loads history from `/api/users/user/ai/chat` and sends only the user's message to that endpoint; the backend supplies the board context.
+- The chat sidebar sits beside the board on wide screens and below it on narrow screens. Successful replies trigger a fresh board read from the API.
 - Loading and API failures are shown in the board UI; failed changes do not replace the displayed board state.
 - The backend seeds the SQLite database with the demo board on first startup; the host file is `backend/data/kanban.sqlite3` and is mounted into the container.
 - `initialData` in `src/lib/kanban.ts` is a unit-test fixture; production board state comes from the API.

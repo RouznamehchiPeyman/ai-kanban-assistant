@@ -6,6 +6,8 @@ import { initialData, type BoardData } from "@/lib/kanban";
 
 const api = vi.hoisted(() => ({
   fetchBoard: vi.fn(),
+  fetchAIChatHistory: vi.fn(),
+  sendAIChatMessage: vi.fn(),
   renameColumn: vi.fn(),
   createCard: vi.fn(),
   editCard: vi.fn(),
@@ -27,10 +29,16 @@ const loadBoard = async () => {
   await screen.findAllByTestId(/column-/i);
 };
 
+const loadChat = async () => {
+  await screen.findByText("Your conversation will appear here.");
+};
+
 describe("KanbanBoard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     api.fetchBoard.mockResolvedValue(structuredClone(initialData));
+    api.fetchAIChatHistory.mockResolvedValue([]);
+    api.sendAIChatMessage.mockResolvedValue({ message: "I can help with that." });
     api.renameColumn.mockResolvedValue(undefined);
     api.createCard.mockImplementation(
       async (_columnId: string, title: string, details: string) => ({
@@ -88,6 +96,20 @@ describe("KanbanBoard", () => {
     expect(screen.getByRole("heading", { name: "Kanban Studio" })).toBeInTheDocument();
     expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
     expect(api.fetchBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads saved chat history after signing in", async () => {
+    api.fetchAIChatHistory.mockResolvedValue([
+      { role: "user", content: "What is in my backlog?" },
+      { role: "assistant", content: "There are two cards." },
+    ]);
+    render(<KanbanBoard />);
+
+    await signIn();
+
+    expect(await screen.findByText("There are two cards.")).toBeInTheDocument();
+    expect(screen.getByText("What is in my backlog?")).toBeInTheDocument();
+    expect(api.fetchAIChatHistory).toHaveBeenCalledTimes(1);
   });
 
   it("shows a loading state while the board request is pending", async () => {
@@ -240,5 +262,69 @@ describe("KanbanBoard", () => {
     expect(within(column).getByPlaceholderText("Card title")).toHaveValue(
       "Unsaved card"
     );
+  });
+
+  it("shows chat loading and reply, then refreshes multiple AI card changes", async () => {
+    const updatedBoard = structuredClone(initialData);
+    const backlog = updatedBoard.columns[0];
+    const firstNewCard = {
+      id: "ai-card-one",
+      title: "AI card one",
+      details: "First update from chat.",
+    };
+    const secondNewCard = {
+      id: "ai-card-two",
+      title: "AI card two",
+      details: "Second update from chat.",
+    };
+    updatedBoard.cards[firstNewCard.id] = firstNewCard;
+    updatedBoard.cards[secondNewCard.id] = secondNewCard;
+    backlog.cardIds.push(firstNewCard.id, secondNewCard.id);
+    api.fetchBoard
+      .mockResolvedValueOnce(structuredClone(initialData))
+      .mockResolvedValueOnce(updatedBoard);
+
+    let resolveChat!: (response: { message: string }) => void;
+    api.sendAIChatMessage.mockReturnValue(
+      new Promise<{ message: string }>((resolve) => {
+        resolveChat = resolve;
+      })
+    );
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+
+    await userEvent.type(
+      screen.getByLabelText("Message"),
+      "Create two planning cards."
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("Thinking...")).toBeInTheDocument();
+    expect(api.sendAIChatMessage).toHaveBeenCalledWith(
+      "Create two planning cards."
+    );
+    resolveChat({ message: "I created both cards." });
+
+    expect(await screen.findByText("I created both cards.")).toBeInTheDocument();
+    expect(await screen.findByText("AI card one")).toBeInTheDocument();
+    expect(await screen.findByText("AI card two")).toBeInTheDocument();
+    expect(api.fetchBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a clear error when chat submission fails", async () => {
+    api.sendAIChatMessage.mockRejectedValueOnce(new Error("AI is unavailable"));
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+    await userEvent.type(screen.getByLabelText("Message"), "Help me.");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not send your message: AI is unavailable"
+    );
+    expect(screen.getByLabelText("Message")).toHaveValue("Help me.");
   });
 });

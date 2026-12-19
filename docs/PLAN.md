@@ -195,19 +195,19 @@ Success criteria:
 
 ## Part 10: AI chat sidebar
 
-- [ ] Add a responsive sidebar with an input, send action, and message history.
-- [ ] Display loading and error states clearly.
-- [ ] Send board context from the backend automatically rather than relying on client-provided board state.
-- [ ] Apply valid AI board updates and refresh the board immediately.
-- [ ] Keep the sidebar layout readable on desktop and narrow screens.
+- [x] Add a responsive sidebar with an input, send action, and message history.
+- [x] Display loading and error states clearly.
+- [x] Send board context from the backend automatically rather than relying on client-provided board state.
+- [x] Apply valid AI board updates and refresh the board immediately.
+- [x] Keep the sidebar layout readable on desktop and narrow screens.
 
 Tests:
-- [ ] Test user message submission.
-- [ ] Test assistant response rendering.
-- [ ] Test loading and error states.
-- [ ] Test a board update returned by the AI refreshes the UI.
-- [ ] Test multiple-card updates in one AI response.
-- [ ] Run focused unit, integration, and Playwright tests.
+- [x] Test user message submission.
+- [x] Test assistant response rendering.
+- [x] Test loading and error states.
+- [x] Test a board update returned by the AI refreshes the UI.
+- [x] Test multiple-card updates in one AI response.
+- [x] Run focused unit, integration, and Playwright tests.
 
 Success criteria:
 - Users can conduct a complete chat with the board-aware assistant.

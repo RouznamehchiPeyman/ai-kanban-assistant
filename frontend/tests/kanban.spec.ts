@@ -251,3 +251,101 @@ test("persists card and column changes across refresh and Docker restart", async
     originalColumnTitle
   );
 });
+
+test("AI chat refreshes multiple card updates and stacks below the board on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  type TestBoard = {
+    columns: Array<{ id: string; title: string; cardIds: string[] }>;
+    cards: Record<string, { id: string; title: string; details: string }>;
+  };
+  let boardReads = 0;
+  let refreshedBoard: TestBoard | null = null;
+  let submittedPayload: unknown;
+
+  await page.route("**/api/users/user/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ messages: [] }),
+      });
+      return;
+    }
+
+    submittedPayload = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ message: "I created both cards.", board: {} }),
+    });
+  });
+
+  await page.route("**/api/users/user/board", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+
+    boardReads += 1;
+    if (boardReads === 1) {
+      const response = await route.fetch();
+      refreshedBoard = structuredClone((await response.json()) as TestBoard);
+      const backlog = refreshedBoard.columns[0];
+      const cards = [
+        {
+          id: "mock-ai-card-one",
+          title: "Mock AI card one",
+          details: "First mocked card update.",
+        },
+        {
+          id: "mock-ai-card-two",
+          title: "Mock AI card two",
+          details: "Second mocked card update.",
+        },
+      ];
+      for (const card of cards) {
+        refreshedBoard.cards[card.id] = card;
+        backlog.cardIds.push(card.id);
+      }
+      await route.fulfill({ response });
+      return;
+    }
+
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(refreshedBoard),
+    });
+  });
+
+  await page.goto("/");
+  await signIn(page);
+  const chat = page.getByRole("complementary", { name: "AI chat" });
+  await chat.getByLabel("Message").fill("Create two cards.");
+  await chat.getByRole("button", { name: "Send" }).click();
+
+  await expect(chat.getByText("I created both cards.")).toBeVisible();
+  await expect(page.getByText("Mock AI card one", { exact: true })).toBeVisible();
+  await expect(page.getByText("Mock AI card two", { exact: true })).toBeVisible();
+  expect(submittedPayload).toEqual({ message: "Create two cards." });
+  expect(boardReads).toBe(2);
+
+  const finalColumn = page.locator('[data-testid^="column-"]').last();
+  const columnBox = await finalColumn.boundingBox();
+  const chatBox = await chat.boundingBox();
+  if (!columnBox || !chatBox) {
+    throw new Error("Unable to resolve mobile layout bounds.");
+  }
+  expect(chatBox.y).toBeGreaterThan(columnBox.y + columnBox.height);
+
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const wideColumnBox = await finalColumn.boundingBox();
+  const wideChatBox = await chat.boundingBox();
+  if (!wideColumnBox || !wideChatBox) {
+    throw new Error("Unable to resolve desktop layout bounds.");
+  }
+  expect(wideChatBox.x).toBeGreaterThan(wideColumnBox.x + wideColumnBox.width);
+});
