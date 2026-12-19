@@ -37,6 +37,10 @@ export async function fetchAIChatHistory(): Promise<ChatMessage[]> {
   return result.messages;
 }
 
+export async function clearAIChatHistory(): Promise<void> {
+  await request(`${AI_CHAT_API}/history`, { method: "DELETE" });
+}
+
 export async function sendAIChatMessage(
   message: string
 ): Promise<{ message: string }> {

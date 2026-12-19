@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000";
+const baseURL = "http://127.0.0.1:8001";
+const composeArgs = "-p kanban-playwright -f ../compose.yaml";
 
 export default defineConfig({
   testDir: "./tests",
@@ -13,14 +14,18 @@ export default defineConfig({
     channel: "chrome",
     trace: "retain-on-failure",
   },
-  webServer: process.env.PLAYWRIGHT_BASE_URL
-    ? undefined
-    : {
-        command: "npm run dev -- --hostname 127.0.0.1 --port 3000",
-        url: "http://127.0.0.1:3000",
-        reuseExistingServer: true,
-        timeout: 120_000,
-      },
+  webServer: {
+    command: `docker compose ${composeArgs} up --build --force-recreate`,
+    url: baseURL,
+    reuseExistingServer: false,
+    timeout: 180_000,
+    env: {
+      KANBAN_DATABASE_PATH: "/tmp/kanban-playwright.sqlite3",
+      KANBAN_DATA_DIR: "./backend/test-data",
+      KANBAN_PORT: "8001",
+    },
+  },
+  globalTeardown: "./playwright.global-teardown.ts",
   projects: [
     {
       name: "chromium",

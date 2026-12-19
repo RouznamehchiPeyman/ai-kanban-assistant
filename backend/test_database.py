@@ -132,6 +132,19 @@ def test_card_create_read_update_delete_and_order(database) -> None:
     assert database.get_card(third.id) == remaining[1]
 
 
+def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    column = board.columns[0]
+
+    card = database.create_card(column.id, "First card")
+
+    assert card.position == 0
+    updated_board = database.get_board(board.id)
+    assert updated_board is not None
+    assert updated_board.columns[0].cards == [card]
+
+
 def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
     user = database.create_user("user")
     board = database.create_board(user.id)
@@ -177,6 +190,27 @@ def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
         1,
         2,
     ]
+
+
+def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
+    database,
+) -> None:
+    user = database.create_user("user")
+    board = database.create_board(user.id)
+    source, target = board.columns[:2]
+    moving = database.create_card(source.id, "Moving")
+    remaining = database.create_card(source.id, "Remaining")
+
+    moved = database.move_card(moving.id, target.id, position=0)
+
+    assert moved is not None
+    assert (moved.column_id, moved.position) == (target.id, 0)
+    updated_board = database.get_board(board.id)
+    assert updated_board is not None
+    assert [
+        (card.id, card.position) for card in updated_board.columns[0].cards
+    ] == [(remaining.id, 0)]
+    assert updated_board.columns[1].cards == [moved]
 
 
 def test_board_and_user_delete_cascade(database) -> None:

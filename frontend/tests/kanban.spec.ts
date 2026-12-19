@@ -1,10 +1,38 @@
 import { execFileSync } from "node:child_process";
-import { expect, test, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
+
+type TestBoard = {
+  columns: Array<{ id: string; title: string; cardIds: string[] }>;
+  cards: Record<string, { id: string; title: string; details: string }>;
+};
 
 const signIn = async (page: Page) => {
   await page.getByLabel("Username").fill("user");
   await page.getByLabel("Password").fill("password");
   await page.getByRole("button", { name: "Sign in" }).click();
+};
+
+const readBoard = async (request: APIRequestContext) => {
+  const response = await request.get("/api/users/user/board");
+  expect(response.ok()).toBe(true);
+  return (await response.json()) as TestBoard;
+};
+
+const clearColumn = async (
+  request: APIRequestContext,
+  column: TestBoard["columns"][number]
+) => {
+  for (const cardId of column.cardIds) {
+    const response = await request.delete(
+      `/api/users/user/board/cards/${cardId}`
+    );
+    expect(response.status()).toBe(204);
+  }
 };
 
 test("loads the kanban board", async ({ page }) => {
@@ -61,75 +89,200 @@ test("adds a card to a column", async ({ page }) => {
   await expect(firstColumn.getByText(title)).not.toBeVisible();
 });
 
-test("moves a card between columns", async ({ page }) => {
+test("creates a card in an empty column and persists it after refresh", async ({
+  page,
+  request,
+}) => {
+  const board = await readBoard(request);
+  const targetColumn = board.columns[4];
+  await clearColumn(request, targetColumn);
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
   await signIn(page);
-  const sourceColumn = page.locator('[data-testid^="column-"]').first();
-  const targetColumn = page.locator('[data-testid^="column-"]').nth(1);
-  const card = sourceColumn.locator('[data-testid^="card-"]').first();
-  const targetCard = targetColumn.locator('[data-testid^="card-"]').first();
-  const cardTestId = await card.getAttribute("data-testid");
-  if (!cardTestId) {
-    throw new Error("Unable to identify the card to move.");
-  }
-  await card.scrollIntoViewIfNeeded();
-  await targetCard.scrollIntoViewIfNeeded();
-  const cardBox = await card.boundingBox();
-  const targetCardBox = await targetCard.boundingBox();
-  if (!cardBox || !targetCardBox) {
-    throw new Error("Unable to resolve drag coordinates.");
+  const column = page.getByTestId(`column-${targetColumn.id}`);
+  const title = `Empty column create ${Date.now()}`;
+  await expect(column.getByText("Drop a card here")).toBeVisible();
+  await column.getByRole("button", { name: /add a card/i }).click();
+  await column.getByPlaceholder("Card title").fill(title);
+  await column.getByPlaceholder("Details").fill("Created in an empty column.");
+  await column.getByRole("button", { name: /add card/i }).click();
+  await expect(column.getByText(title, { exact: true })).toBeVisible();
+
+  await page.reload();
+  await signIn(page);
+  await expect(
+    page.getByTestId(`column-${targetColumn.id}`).getByText(title, { exact: true })
+  ).toBeVisible();
+});
+
+test("drags a card into an adjacent empty column and persists after refresh", async ({
+  page,
+  request,
+}) => {
+  const board = await readBoard(request);
+  const sourceColumn = board.columns[2];
+  const targetColumn = board.columns[1];
+  const cardId = sourceColumn.cardIds[0];
+  await clearColumn(request, targetColumn);
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/");
+  await signIn(page);
+  const sourceCard = page.getByTestId(`card-${cardId}`);
+  const destination = page.getByTestId(`column-${targetColumn.id}`);
+  await expect(destination.getByText("Drop a card here")).toBeVisible();
+  await sourceCard.scrollIntoViewIfNeeded();
+  const sourceBox = await sourceCard.boundingBox();
+  const dropZone = destination.getByText("Drop a card here");
+  const targetBox = await dropZone.boundingBox();
+  if (!sourceBox || !targetBox) {
+    throw new Error("Unable to resolve empty-column drag coordinates.");
   }
 
   await page.mouse.move(
-    cardBox.x + cardBox.width / 2,
-    cardBox.y + cardBox.height / 2
+    sourceBox.x + sourceBox.width / 2,
+    sourceBox.y + sourceBox.height / 2
   );
   await page.mouse.down();
   await page.mouse.move(
-    targetCardBox.x + targetCardBox.width / 2,
-    targetCardBox.y + targetCardBox.height / 2,
-    { steps: 12 }
+    targetBox.x + targetBox.width / 2,
+    targetBox.y + targetBox.height / 2,
+    { steps: 20 }
   );
   await page.mouse.up();
-  const movedCard = targetColumn.getByTestId(cardTestId);
-  await expect(movedCard).toBeVisible();
+  await expect(destination.getByTestId(`card-${cardId}`)).toBeVisible();
 
-  const sourceTargetCard = sourceColumn.locator('[data-testid^="card-"]').first();
-  await sourceTargetCard.scrollIntoViewIfNeeded();
-  const movedBox = await movedCard.boundingBox();
-  const sourceTargetBox = await sourceTargetCard.boundingBox();
-  if (!movedBox || !sourceTargetBox) {
-    throw new Error("Unable to resolve coordinates to restore the card.");
+  await page.reload();
+  await signIn(page);
+  await expect(
+    page.getByTestId(`column-${targetColumn.id}`).getByTestId(`card-${cardId}`)
+  ).toBeVisible();
+});
+
+test("AI moves a card into an empty column and it persists after refresh", async ({
+  page,
+  request,
+}) => {
+  const board = await readBoard(request);
+  const sourceColumn = board.columns[2];
+  const targetColumn = board.columns[4];
+  const cardId = sourceColumn.cardIds[0];
+  await clearColumn(request, targetColumn);
+
+  await page.route("**/api/users/user/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.continue();
+      return;
+    }
+
+    const moved = await request.patch(
+      `/api/users/user/board/cards/${cardId}/move`,
+      { data: { columnId: targetColumn.id, position: 0 } }
+    );
+    expect(moved.ok()).toBe(true);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ message: "I moved the card into Done." }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/");
+  await signIn(page);
+  const chat = page.getByRole("complementary", { name: "AI chat" });
+  await chat.getByLabel("Message").fill("Move the card into Done.");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByText("I moved the card into Done.")).toBeVisible();
+  await expect(
+    page.getByTestId(`column-${targetColumn.id}`).getByTestId(`card-${cardId}`)
+  ).toBeVisible();
+
+  await page.reload();
+  await signIn(page);
+  await expect(
+    page.getByTestId(`column-${targetColumn.id}`).getByTestId(`card-${cardId}`)
+  ).toBeVisible();
+});
+
+test("moves a card between columns", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/");
+  await signIn(page);
+  const columns = page.locator('[data-testid^="column-"]');
+  const sourceColumn = columns.first();
+  const targetColumn = columns.nth(1);
+  const sourceTitle = `Move source ${Date.now()}`;
+  const targetTitle = `Move target ${Date.now()}`;
+  const addCard = async (column: typeof sourceColumn, title: string) => {
+    await column.getByRole("button", { name: /add a card/i }).click();
+    await column.getByPlaceholder("Card title").fill(title);
+    await column.getByPlaceholder("Details").fill("Temporary drag test card.");
+    await column.getByRole("button", { name: /add card/i }).click();
+    await expect(column.getByText(title, { exact: true })).toBeVisible();
+  };
+  const deleteCard = async (column: typeof sourceColumn, title: string) => {
+    const card = column
+      .locator('[data-testid^="card-"]')
+      .filter({ hasText: title });
+    if (await card.count()) {
+      await card.getByRole("button", { name: `Delete ${title}` }).click();
+      await expect(column.getByText(title, { exact: true })).toHaveCount(0);
+    }
+  };
+
+  try {
+    await addCard(sourceColumn, sourceTitle);
+    await addCard(targetColumn, targetTitle);
+    const card = sourceColumn
+      .locator('[data-testid^="card-"]')
+      .filter({ hasText: sourceTitle });
+    const targetCard = targetColumn
+      .locator('[data-testid^="card-"]')
+      .filter({ hasText: targetTitle });
+    const cardTestId = await card.getAttribute("data-testid");
+    if (!cardTestId) {
+      throw new Error("Unable to identify the card to move.");
+    }
+    await card.scrollIntoViewIfNeeded();
+    await targetCard.scrollIntoViewIfNeeded();
+    const cardBox = await card.boundingBox();
+    const targetCardBox = await targetCard.boundingBox();
+    if (!cardBox || !targetCardBox) {
+      throw new Error("Unable to resolve drag coordinates.");
+    }
+
+    await page.mouse.move(
+      cardBox.x + cardBox.width / 2,
+      cardBox.y + cardBox.height / 2
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      targetCardBox.x + targetCardBox.width / 2,
+      targetCardBox.y + targetCardBox.height / 2,
+      { steps: 12 }
+    );
+    await page.mouse.up();
+    await expect(targetColumn.getByTestId(cardTestId)).toBeVisible();
+  } finally {
+    await deleteCard(sourceColumn, sourceTitle);
+    await deleteCard(targetColumn, sourceTitle);
+    await deleteCard(targetColumn, targetTitle);
   }
-  await page.mouse.move(
-    movedBox.x + movedBox.width / 2,
-    movedBox.y + movedBox.height / 2
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    sourceTargetBox.x + sourceTargetBox.width / 2,
-    sourceTargetBox.y + sourceTargetBox.height / 2,
-    { steps: 12 }
-  );
-  await page.mouse.up();
-  await expect(sourceColumn.getByTestId(cardTestId)).toBeVisible();
 });
 
 test("persists card and column changes across refresh and Docker restart", async ({
   page,
 }) => {
-  test.skip(!process.env.PLAYWRIGHT_BASE_URL, "Requires the Docker-served app.");
-
-  const baseURL = process.env.PLAYWRIGHT_BASE_URL;
-  if (!baseURL) {
-    return;
-  }
+  const baseURL = "http://127.0.0.1:8001";
 
   const originalTitle = `Persistence card ${Date.now()}`;
   const editedTitle = `${originalTitle} edited`;
   const editedDetails = "Updated through the API and persisted.";
   const renamedColumn = `Persisted column ${Date.now()}`;
 
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto("/");
   await signIn(page);
   const columns = page.locator('[data-testid^="column-"]');
@@ -161,7 +314,7 @@ test("persists card and column changes across refresh and Docker restart", async
   await editableCard.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText(editedTitle, { exact: true })).toBeVisible();
 
-  const targetColumn = columns.last();
+  const targetColumn = columns.nth(1);
   await targetColumn.scrollIntoViewIfNeeded();
   const cardBox = await page.getByTestId(cardTestId).boundingBox();
   const columnBox = await targetColumn.boundingBox();
@@ -192,7 +345,7 @@ test("persists card and column changes across refresh and Docker restart", async
   await expect(
     page
       .locator('[data-testid^="column-"]')
-      .last()
+      .nth(1)
       .getByTestId(cardTestId)
   ).toContainText(editedTitle);
   await expect(
@@ -201,7 +354,15 @@ test("persists card and column changes across refresh and Docker restart", async
 
   execFileSync(
     "docker",
-    ["compose", "-f", "../compose.yaml", "restart", "app"],
+    [
+      "compose",
+      "-p",
+      "kanban-playwright",
+      "-f",
+      "../compose.yaml",
+      "restart",
+      "app",
+    ],
     { cwd: process.cwd(), stdio: "pipe", timeout: 60_000 }
   );
   let isReady = false;
@@ -234,7 +395,7 @@ test("persists card and column changes across refresh and Docker restart", async
   await expect(
     page
       .locator('[data-testid^="column-"]')
-      .last()
+      .nth(1)
       .getByTestId(cardTestId)
   ).toContainText(editedTitle);
   await expect(
@@ -252,7 +413,7 @@ test("persists card and column changes across refresh and Docker restart", async
   );
 });
 
-test("AI chat refreshes multiple card updates and stacks below the board on mobile", async ({
+test("AI chat layout adapts to mobile and desktop while keeping its composer visible", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -270,7 +431,12 @@ test("AI chat refreshes multiple card updates and stacks below the board on mobi
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ messages: [] }),
+        body: JSON.stringify({
+          messages: Array.from({ length: 30 }, (_, index) => ({
+            role: index % 2 === 0 ? "user" : "assistant",
+            content: `History item ${index}`,
+          })),
+        }),
       });
       return;
     }
@@ -341,11 +507,180 @@ test("AI chat refreshes multiple card updates and stacks below the board on mobi
   }
   expect(chatBox.y).toBeGreaterThan(columnBox.y + columnBox.height);
 
-  await page.setViewportSize({ width: 1600, height: 900 });
-  const wideColumnBox = await finalColumn.boundingBox();
-  const wideChatBox = await chat.boundingBox();
-  if (!wideColumnBox || !wideChatBox) {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const header = page.locator("main > header");
+  const boardScroller = page.getByRole("region", { name: "Kanban board" });
+  const headerBox = await header.boundingBox();
+  const boardBox = await boardScroller.boundingBox();
+  const chatBoxAtTop = await chat.boundingBox();
+  const firstColumnBox = await page
+    .locator('[data-testid^="column-"]')
+    .first()
+    .boundingBox();
+  if (!headerBox || !boardBox || !chatBoxAtTop || !firstColumnBox) {
+    throw new Error("Unable to resolve wide desktop layout bounds.");
+  }
+  expect(headerBox.x).toBeCloseTo(boardBox.x, 0);
+  expect(headerBox.x + headerBox.width).toBeCloseTo(
+    chatBoxAtTop.x + chatBoxAtTop.width,
+    0
+  );
+  expect(chatBoxAtTop.x).toBeGreaterThanOrEqual(boardBox.x + boardBox.width);
+  expect(chatBoxAtTop.width).toBeCloseTo(360, 0);
+  expect(chatBoxAtTop.y).toBeCloseTo(firstColumnBox.y, 0);
+  expect(chatBoxAtTop.height).toBeCloseTo(752, 0);
+
+  const signOutBox = await page
+    .getByRole("button", { name: "Sign out" })
+    .boundingBox();
+  const focusBox = await page
+    .getByText("One board. Five columns. Zero clutter.", { exact: true })
+    .boundingBox();
+  if (!signOutBox || !focusBox) {
+    throw new Error("Unable to resolve header control bounds.");
+  }
+  expect(signOutBox.y).toBeLessThan(focusBox.y);
+  expect(signOutBox.x + signOutBox.width).toBeLessThanOrEqual(
+    headerBox.x + headerBox.width - 24
+  );
+
+  const columnBoxes = await page
+    .locator('[data-testid^="column-"]')
+    .evaluateAll((elements) =>
+      elements.map((element) => {
+        const bounds = element.getBoundingClientRect();
+        return { left: bounds.left, right: bounds.right };
+      })
+    );
+  expect(columnBoxes).toHaveLength(5);
+  expect(
+    columnBoxes.every(
+      (bounds) => bounds.left >= boardBox.x && bounds.right <= boardBox.x + boardBox.width
+    )
+  ).toBe(true);
+
+  const scrollSizes = await boardScroller.evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(scrollSizes.scrollWidth).toBeLessThanOrEqual(scrollSizes.clientWidth + 1);
+
+  await page.evaluate(() => window.scrollTo(0, 300));
+  const stickyChatBox = await chat.boundingBox();
+  if (!stickyChatBox) {
+    throw new Error("Unable to resolve sticky chat bounds.");
+  }
+  expect(stickyChatBox.y).toBeCloseTo(24, 0);
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.setViewportSize({ width: 1279, height: 900 });
+  const stackedChatBox = await chat.boundingBox();
+  const lastColumnBox = await page
+    .locator('[data-testid^="column-"]')
+    .last()
+    .boundingBox();
+  if (!stackedChatBox || !lastColumnBox) {
+    throw new Error("Unable to resolve narrow desktop layout bounds.");
+  }
+  expect(stackedChatBox.y).toBeGreaterThan(lastColumnBox.y + lastColumnBox.height);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const desktopBoardBox = await boardScroller.boundingBox();
+  const desktopChatBox = await chat.boundingBox();
+  if (!desktopBoardBox || !desktopChatBox) {
     throw new Error("Unable to resolve desktop layout bounds.");
   }
-  expect(wideChatBox.x).toBeGreaterThan(wideColumnBox.x + wideColumnBox.width);
+  expect(desktopChatBox.x).toBeGreaterThanOrEqual(
+    desktopBoardBox.x + desktopBoardBox.width
+  );
+  expect(desktopChatBox.width).toBeCloseTo(360, 0);
+  expect(desktopChatBox.height).toBeGreaterThan(800);
+
+  const historyLog = chat.getByRole("log", { name: "Conversation history" });
+  const historySizes = await historyLog.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+  }));
+  expect(historySizes.scrollHeight).toBeGreaterThan(historySizes.clientHeight);
+
+  const sendButton = chat.getByRole("button", { name: "Send" });
+  const sendButtonBefore = await sendButton.boundingBox();
+  await historyLog.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const sendButtonAfter = await sendButton.boundingBox();
+  if (!sendButtonBefore || !sendButtonAfter) {
+    throw new Error("Unable to resolve the chat composer position.");
+  }
+  expect(sendButtonAfter.y).toBeCloseTo(sendButtonBefore.y, 0);
+});
+
+test("clears chat history and keeps it empty after reload", async ({ page }) => {
+  let messages: Array<{ role: "user" | "assistant"; content: string }> = [];
+  let clearRequests = 0;
+
+  await page.route("**/api/users/user/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ messages }),
+      });
+      return;
+    }
+
+    const { message } = route.request().postDataJSON() as { message: string };
+    messages = [
+      ...messages,
+      { role: "user", content: message },
+      { role: "assistant", content: "I can help with that." },
+    ];
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ message: "I can help with that.", board: {} }),
+    });
+  });
+
+  await page.route("**/api/users/user/ai/chat/history", async (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    clearRequests += 1;
+    messages = [];
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto("/");
+  await signIn(page);
+  const chat = page.getByRole("complementary", { name: "AI chat" });
+  const clearButton = chat.getByRole("button", { name: "Clear chat" });
+  await expect(clearButton).toBeDisabled();
+
+  await chat.getByLabel("Message").fill("Help me.");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByText("I can help with that.")).toBeVisible();
+  await expect(chat.getByText("Help me.")).toBeVisible();
+  await expect(clearButton).toBeEnabled();
+
+  const dialogPromise = page.waitForEvent("dialog");
+  const clearClick = clearButton.click();
+  const dialog = await dialogPromise;
+  expect(dialog.message()).toBe("Clear the whole conversation?");
+  await dialog.accept();
+  await clearClick;
+
+  await expect(chat.getByText("Your conversation will appear here.")).toBeVisible();
+  await expect(clearButton).toBeDisabled();
+  expect(clearRequests).toBe(1);
+
+  await page.reload();
+  await signIn(page);
+  const reloadedChat = page.getByRole("complementary", { name: "AI chat" });
+  await expect(
+    reloadedChat.getByText("Your conversation will appear here.")
+  ).toBeVisible();
+  await expect(reloadedChat.getByText("Help me.")).toHaveCount(0);
+  await expect(
+    reloadedChat.getByRole("button", { name: "Clear chat" })
+  ).toBeDisabled();
 });

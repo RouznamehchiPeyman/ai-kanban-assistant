@@ -7,6 +7,7 @@ import { initialData, type BoardData } from "@/lib/kanban";
 const api = vi.hoisted(() => ({
   fetchBoard: vi.fn(),
   fetchAIChatHistory: vi.fn(),
+  clearAIChatHistory: vi.fn(),
   sendAIChatMessage: vi.fn(),
   renameColumn: vi.fn(),
   createCard: vi.fn(),
@@ -35,9 +36,11 @@ const loadChat = async () => {
 
 describe("KanbanBoard", () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     api.fetchBoard.mockResolvedValue(structuredClone(initialData));
     api.fetchAIChatHistory.mockResolvedValue([]);
+    api.clearAIChatHistory.mockResolvedValue(undefined);
     api.sendAIChatMessage.mockResolvedValue({ message: "I can help with that." });
     api.renameColumn.mockResolvedValue(undefined);
     api.createCard.mockImplementation(
@@ -110,6 +113,75 @@ describe("KanbanBoard", () => {
     expect(await screen.findByText("There are two cards.")).toBeInTheDocument();
     expect(screen.getByText("What is in my backlog?")).toBeInTheDocument();
     expect(api.fetchAIChatHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirms before clearing chat and keeps it empty after reopening", async () => {
+    let savedMessages: Array<{ role: "user" | "assistant"; content: string }> =
+      [];
+    api.fetchAIChatHistory.mockImplementation(async () =>
+      structuredClone(savedMessages)
+    );
+    api.sendAIChatMessage.mockImplementation(async (message: string) => {
+      savedMessages = [
+        ...savedMessages,
+        { role: "user", content: message },
+        { role: "assistant", content: "I can help with that." },
+      ];
+      return { message: "I can help with that." };
+    });
+    api.clearAIChatHistory.mockImplementation(async () => {
+      savedMessages = [];
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { unmount } = render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+
+    await userEvent.type(screen.getByLabelText("Message"), "Help me.");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("I can help with that.")).toBeInTheDocument();
+
+    const clearButton = screen.getByRole("button", { name: "Clear chat" });
+    expect(clearButton).toBeEnabled();
+    await userEvent.click(clearButton);
+    expect(confirm).toHaveBeenCalledWith("Clear the whole conversation?");
+    expect(api.clearAIChatHistory).not.toHaveBeenCalled();
+    expect(screen.getByText("Help me.")).toBeInTheDocument();
+
+    confirm.mockReturnValue(true);
+    await userEvent.click(clearButton);
+    await loadChat();
+    expect(api.clearAIChatHistory).toHaveBeenCalledTimes(1);
+    expect(clearButton).toBeDisabled();
+    expect(screen.queryByText("Help me.")).not.toBeInTheDocument();
+
+    unmount();
+    render(<KanbanBoard />);
+    await signIn();
+    await loadChat();
+    expect(screen.queryByText("Help me.")).not.toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
+  it("keeps chat visible and reports a clear-history failure", async () => {
+    api.fetchAIChatHistory.mockResolvedValue([
+      { role: "user", content: "Keep this message." },
+    ]);
+    api.clearAIChatHistory.mockRejectedValue(new Error("API unavailable"));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<KanbanBoard />);
+    await signIn();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Clear chat" })
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not clear chat: API unavailable"
+    );
+    expect(screen.getByText("Keep this message.")).toBeInTheDocument();
+    confirm.mockRestore();
   });
 
   it("shows a loading state while the board request is pending", async () => {
@@ -302,6 +374,7 @@ describe("KanbanBoard", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
 
     expect(await screen.findByText("Thinking...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear chat" })).toBeDisabled();
     expect(api.sendAIChatMessage).toHaveBeenCalledWith(
       "Create two planning cards."
     );

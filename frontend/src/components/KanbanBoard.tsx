@@ -8,6 +8,8 @@ import {
   useSensor,
   useSensors,
   closestCorners,
+  pointerWithin,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
@@ -26,6 +28,18 @@ import {
 import { moveCard as reorderCard, type BoardData } from "@/lib/kanban";
 
 type SaveResult<T> = { ok: true; value: T } | { ok: false };
+
+const collisionDetection: CollisionDetection = (args) => {
+  const pointerCollisions = pointerWithin(args).filter(
+    (collision) => collision.id !== args.active.id
+  );
+  if (pointerCollisions.length > 0) {
+    return pointerCollisions;
+  }
+  return closestCorners(args).filter(
+    (collision) => collision.id !== args.active.id
+  );
+};
 
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : "An unexpected error occurred.";
@@ -276,11 +290,11 @@ export const KanbanBoard = () => {
   const isBusy = isLoading || isSaving;
 
   return (
-    <div className="relative overflow-hidden">
+    <div className="relative overflow-x-clip">
       <div className="pointer-events-none absolute left-0 top-0 h-[420px] w-[420px] -translate-x-1/3 -translate-y-1/3 rounded-full bg-[radial-gradient(circle,_rgba(32,157,215,0.25)_0%,_rgba(32,157,215,0.05)_55%,_transparent_70%)]" />
       <div className="pointer-events-none absolute bottom-0 right-0 h-[520px] w-[520px] translate-x-1/4 translate-y-1/4 rounded-full bg-[radial-gradient(circle,_rgba(117,57,145,0.18)_0%,_rgba(117,57,145,0.05)_55%,_transparent_75%)]" />
 
-      <main className="relative mx-auto flex min-h-screen max-w-[1500px] flex-col gap-10 px-6 pb-16 pt-12">
+      <main className="relative mx-auto min-h-screen max-w-[1500px] px-6 pb-16 pt-12 xl:pt-6">
         <header className="flex flex-col gap-6 rounded-[32px] border border-[var(--stroke)] bg-white/80 p-8 shadow-[var(--shadow)] backdrop-blur">
           <div className="flex flex-wrap items-start justify-between gap-6">
             <div>
@@ -291,19 +305,12 @@ export const KanbanBoard = () => {
                 Kanban Studio
               </h1>
               <p className="mt-3 max-w-xl text-sm leading-6 text-[var(--gray-text)]">
-                Keep momentum visible. Rename columns, drag cards between stages,
-                and capture quick notes without getting buried in settings.
+                Keep momentum visible. Rename columns, drag cards between
+                stages, and capture quick notes without getting buried in
+                settings.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-5 py-4">
-                <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[var(--gray-text)]">
-                  Focus
-                </p>
-                <p className="mt-2 text-lg font-semibold text-[var(--primary-blue)]">
-                  One board. Five columns. Zero clutter.
-                </p>
-              </div>
+            <div className="flex shrink-0 flex-col items-end gap-3">
               <button
                 type="button"
                 onClick={() => setIsSignedIn(false)}
@@ -312,6 +319,14 @@ export const KanbanBoard = () => {
               >
                 Sign out
               </button>
+              <div className="rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-5 py-4">
+                <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[var(--gray-text)]">
+                  Focus
+                </p>
+                <p className="mt-2 text-lg font-semibold text-[var(--primary-blue)]">
+                  One board. Five columns. Zero clutter.
+                </p>
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-4">
@@ -328,7 +343,7 @@ export const KanbanBoard = () => {
         </header>
 
         {(isLoading || isSaving) && (
-          <p role="status" className="text-sm text-[var(--gray-text)]">
+          <p role="status" className="mt-6 text-sm text-[var(--gray-text)]">
             {isLoading ? "Loading board..." : "Saving..."}
           </p>
         )}
@@ -336,21 +351,26 @@ export const KanbanBoard = () => {
           <p
             role="alert"
             data-testid="api-error"
-            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
           >
             {error}
           </p>
         )}
 
-        <div className="grid items-start gap-6 2xl:grid-cols-[minmax(0,1fr)_320px]">
-          <div className="min-w-0">
+        <div className="mt-6 grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+          <div
+            role="region"
+            aria-label="Kanban board"
+            tabIndex={0}
+            className="min-w-0 overflow-x-auto xl:overscroll-x-contain"
+          >
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCorners}
+              collisionDetection={collisionDetection}
               onDragStart={handleDragStart}
               onDragEnd={handleDragEnd}
             >
-              <section className="grid gap-6 lg:grid-cols-5">
+              <section className="grid min-w-full grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-5 xl:gap-3">
                 {board.columns.map((column) => (
                   <KanbanColumn
                     key={column.id}

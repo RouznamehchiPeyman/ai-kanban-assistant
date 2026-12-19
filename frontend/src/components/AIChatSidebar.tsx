@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  clearAIChatHistory,
   fetchAIChatHistory,
   sendAIChatMessage,
   type ChatMessage,
@@ -19,6 +20,7 @@ export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
   const [input, setInput] = useState("");
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -72,18 +74,50 @@ export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
     }
   };
 
+  const handleClear = async () => {
+    if (
+      isSending ||
+      isClearing ||
+      messages.length === 0 ||
+      !window.confirm("Clear the whole conversation?")
+    ) {
+      return;
+    }
+
+    setIsClearing(true);
+    setError(null);
+    try {
+      await clearAIChatHistory();
+      setMessages([]);
+    } catch (reason) {
+      setError(`Could not clear chat: ${errorMessage(reason)}`);
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
   return (
     <aside
       aria-label="AI chat"
-      className="flex min-h-[420px] flex-col rounded-[28px] border border-[var(--stroke)] bg-white/90 p-5 shadow-[var(--shadow)] backdrop-blur 2xl:sticky 2xl:top-6 2xl:max-h-[calc(100vh-3rem)]"
+      className="flex h-[70vh] min-h-[420px] max-h-[640px] w-full flex-col overflow-hidden rounded-[28px] border border-[var(--stroke)] bg-white/90 p-5 shadow-[var(--shadow)] backdrop-blur xl:sticky xl:top-6 xl:h-[calc(100vh-3rem)] xl:min-h-0 xl:max-h-none"
     >
-      <header className="border-b border-[var(--stroke)] pb-4">
+      <header className="shrink-0 border-b border-[var(--stroke)] pb-4">
         <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[var(--gray-text)]">
           Board assistant
         </p>
-        <h2 className="mt-2 font-display text-xl font-semibold text-[var(--navy-dark)]">
-          AI chat
-        </h2>
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <h2 className="font-display text-xl font-semibold text-[var(--navy-dark)]">
+            AI chat
+          </h2>
+          <button
+            type="button"
+            onClick={() => void handleClear()}
+            disabled={isSending || isClearing || messages.length === 0}
+            className="rounded-full border border-[var(--stroke)] px-3 py-1.5 text-xs font-semibold text-[var(--gray-text)] transition hover:border-[var(--primary-blue)] hover:text-[var(--navy-dark)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Clear chat
+          </button>
+        </div>
         <p className="mt-2 text-sm leading-5 text-[var(--gray-text)]">
           Ask questions or request changes to your board.
         </p>
@@ -93,7 +127,7 @@ export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
         role="log"
         aria-label="Conversation history"
         aria-live="polite"
-        className="my-4 min-h-56 flex-1 space-y-3 overflow-y-auto"
+        className="my-4 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain"
       >
         {isLoadingHistory && (
           <p role="status" className="text-sm text-[var(--gray-text)]">
@@ -136,7 +170,10 @@ export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
         </p>
       )}
 
-      <form onSubmit={(event) => void handleSubmit(event)} className="space-y-3">
+      <form
+        onSubmit={(event) => void handleSubmit(event)}
+        className="shrink-0 space-y-3"
+      >
         <label
           htmlFor="ai-chat-message"
           className="block text-sm font-semibold text-[var(--navy-dark)]"

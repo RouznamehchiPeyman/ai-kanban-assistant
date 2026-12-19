@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This directory contains the FastAPI backend and SQLite data layer. The API owns board data; the frontend is not connected to it yet.
+This directory contains the FastAPI backend and SQLite data layer. The API owns board and AI chat data.
 
 ## Structure
 
@@ -28,6 +28,8 @@ This directory contains the FastAPI backend and SQLite data layer. The API owns 
 - `PATCH /api/users/{username}/board/cards/{card_id}` edits a card.
 - `PATCH /api/users/{username}/board/cards/{card_id}/move` moves or reorders a card.
 - `DELETE /api/users/{username}/board/cards/{card_id}` deletes a card.
+- `GET` and `POST /api/users/{username}/ai/chat` read chat history and send a message.
+- `DELETE /api/users/{username}/ai/chat/history` clears only that user's chat history.
 
 ## Testing
 

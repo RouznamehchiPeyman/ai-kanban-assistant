@@ -120,6 +120,24 @@ def test_card_crud_and_move_endpoints(client) -> None:
     assert second_card_id not in final_board["columns"][0]["cardIds"]
 
 
+def test_card_create_endpoint_handles_empty_column(client) -> None:
+    board = client.get("/api/users/user/board").json()
+    target_column = board["columns"][4]
+    for card_id in target_column["cardIds"]:
+        assert client.delete(
+            f"/api/users/user/board/cards/{card_id}"
+        ).status_code == 204
+
+    created = client.post(
+        f"/api/users/user/board/columns/{target_column['id']}/cards",
+        json={"title": "Created in an empty column"},
+    )
+
+    assert created.status_code == 201
+    updated_board = client.get("/api/users/user/board").json()
+    assert updated_board["columns"][4]["cardIds"] == [created.json()["id"]]
+
+
 def test_api_rejects_unknown_users_and_invalid_board_resources(client) -> None:
     board = client.get("/api/users/user/board").json()
     column_id = board["columns"][0]["id"]

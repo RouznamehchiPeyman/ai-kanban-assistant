@@ -246,4 +246,16 @@ async def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]
     }
 
 
+@app.delete(
+    "/api/users/{username}/ai/chat/history",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def clear_ai_chat_history(username: str) -> Response:
+    user = database.get_user_by_username(username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    database.clear_ai_chat_history(user.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

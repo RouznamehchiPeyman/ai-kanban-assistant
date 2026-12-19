@@ -4,7 +4,9 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      KANBAN_DATABASE_PATH: ${KANBAN_DATABASE_PATH:-/app/backend/data/kanban.sqlite3}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${KANBAN_PORT:-8000}:8000"
     volumes:
-      - ./backend/data:/app/backend/data
+      - ${KANBAN_DATA_DIR:-./backend/data}:/app/backend/data

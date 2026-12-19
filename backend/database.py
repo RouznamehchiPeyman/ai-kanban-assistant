@@ -2,11 +2,17 @@ from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import sqlite3
 from typing import Iterator
 from uuid import uuid4
 
-DATABASE_PATH = Path(__file__).parent / "data" / "kanban.sqlite3"
+DATABASE_PATH = Path(
+    os.environ.get(
+        "KANBAN_DATABASE_PATH",
+        str(Path(__file__).parent / "data" / "kanban.sqlite3"),
+    )
+)
 DEFAULT_COLUMN_TITLES = ("Backlog", "Discovery", "In Progress", "Review", "Done")
 DEMO_CARDS = (
     (
@@ -439,6 +445,13 @@ class BoardDatabase:
                 AIChatMessage(role=row["role"], content=row["content"])
                 for row in rows
             ]
+
+    def clear_ai_chat_history(self, user_id: str) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "DELETE FROM ai_chat_messages WHERE user_id = ?",
+                (user_id,),
+            )
 
     def apply_ai_chat_result(
         self,

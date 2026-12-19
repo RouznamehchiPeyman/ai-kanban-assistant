@@ -18,24 +18,51 @@ BOARD_CHAT_INSTRUCTIONS = (
     "You are a project-board assistant. Return a short message. Use only IDs in "
     "the supplied board and return board_update operations only when the user "
     "asks for board changes. If no change is requested, set board_update to null. "
-    "Set fields that do not apply to an operation to null. Never add or remove "
-    "columns."
+    "For create_card, move_card, and rename_column, set column_id to the exact ID "
+    "paired with the requested column title in column_reference. Never use a "
+    "column title, column array index, or card position as column_id. The "
+    "position field is only a zero-based card position within the target column; "
+    "use null to append. Set fields that do not apply to an operation to null. "
+    "Never add or remove columns."
 )
+
 
 def _operation_schema(
     operation_type: str,
     string_fields: set[str],
+    column_ids: list[str],
+    column_id_description: str,
     *,
     position_optional: bool = False,
 ) -> dict[str, object]:
     properties: dict[str, object] = {
         "type": {"type": "string", "enum": [operation_type]},
-        **{
-            field: {"type": "string" if field in string_fields else "null"}
-            for field in ("card_id", "column_id", "title", "details")
+        "card_id": {
+            "type": "string" if "card_id" in string_fields else "null"
         },
+        "column_id": (
+            {
+                "type": "string",
+                "enum": column_ids,
+                "description": column_id_description,
+            }
+            if "column_id" in string_fields
+            else {"type": "null"}
+        ),
+        "title": {"type": "string" if "title" in string_fields else "null"},
+        "details": {"type": "string" if "details" in string_fields else "null"},
         "position": {
-            "type": ["integer", "null"] if position_optional else "null"
+            "type": ["integer", "null"] if position_optional else "null",
+            **(
+                {
+                    "description": (
+                        "Zero-based card position within the target column, "
+                        "not a column index. Use null to append."
+                    )
+                }
+                if position_optional
+                else {}
+            ),
         },
     }
     return {
@@ -53,41 +80,87 @@ def _operation_schema(
     }
 
 
-BOARD_UPDATE_SCHEMA: dict[str, object] = {
-    "type": ["array", "null"],
-    "items": {
-        "anyOf": [
-            _operation_schema("create_card", {"column_id", "title", "details"}),
-            _operation_schema("edit_card", {"card_id", "title", "details"}),
-            _operation_schema(
-                "move_card",
-                {"card_id", "column_id"},
-                position_optional=True,
-            ),
-            _operation_schema("delete_card", {"card_id"}),
-            _operation_schema("rename_column", {"column_id", "title"}),
-        ]
-    },
-}
-
-BOARD_CHAT_RESPONSE_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "message": {"type": "string"},
-        "board_update": BOARD_UPDATE_SCHEMA,
-    },
-    "required": ["message", "board_update"],
-}
-
-BOARD_CHAT_TEXT_FORMAT: ResponseTextConfigParam = {
-    "format": {
-        "type": "json_schema",
-        "name": "kanban_board_chat",
-        "strict": True,
-        "schema": BOARD_CHAT_RESPONSE_SCHEMA,
+def _board_chat_text_format(
+    column_reference: list[dict[str, str]],
+) -> ResponseTextConfigParam:
+    column_ids = [column["column_id"] for column in column_reference]
+    column_id_description = (
+        "Choose the exact column_id for the requested column_title. Never use "
+        "the column's array index or card position. Available ID/title pairs: "
+        f"{json.dumps(column_reference, ensure_ascii=False)}"
+    )
+    board_update_schema: dict[str, object] = {
+        "type": ["array", "null"],
+        "items": {
+            "anyOf": [
+                _operation_schema(
+                    "create_card",
+                    {"column_id", "title", "details"},
+                    column_ids,
+                    column_id_description,
+                ),
+                _operation_schema(
+                    "edit_card",
+                    {"card_id", "title", "details"},
+                    column_ids,
+                    column_id_description,
+                ),
+                _operation_schema(
+                    "move_card",
+                    {"card_id", "column_id"},
+                    column_ids,
+                    column_id_description,
+                    position_optional=True,
+                ),
+                _operation_schema(
+                    "delete_card",
+                    {"card_id"},
+                    column_ids,
+                    column_id_description,
+                ),
+                _operation_schema(
+                    "rename_column",
+                    {"column_id", "title"},
+                    column_ids,
+                    column_id_description,
+                ),
+            ]
+        },
     }
-}
+    response_schema: dict[str, object] = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "message": {"type": "string"},
+            "board_update": board_update_schema,
+        },
+        "required": ["message", "board_update"],
+    }
+    return {
+        "format": {
+            "type": "json_schema",
+            "name": "kanban_board_chat",
+            "strict": True,
+            "schema": response_schema,
+        }
+    }
+
+
+def _column_reference(board: dict[str, object]) -> list[dict[str, str]]:
+    columns = board.get("columns")
+    if not isinstance(columns, list):
+        raise ValueError("Board context must contain a columns list.")
+
+    reference: list[dict[str, str]] = []
+    for column in columns:
+        if not isinstance(column, dict):
+            raise ValueError("Board context contains an invalid column.")
+        column_id = column.get("id")
+        title = column.get("title")
+        if not isinstance(column_id, str) or not isinstance(title, str):
+            raise ValueError("Board context columns must have an ID and title.")
+        reference.append({"column_id": column_id, "column_title": title})
+    return reference
 
 
 class AIChatRequest(BaseModel):
@@ -174,9 +247,11 @@ async def generate_board_chat_response(
     message: str,
     history: list[AIChatMessage],
 ) -> AIChatCompletion:
+    column_reference = _column_reference(board)
     prompt = json.dumps(
         {
             "board": board,
+            "column_reference": column_reference,
             "conversation_history": [
                 {"role": item.role, "content": item.content} for item in history
             ],
@@ -187,7 +262,7 @@ async def generate_board_chat_response(
     output = await create_openai_response(
         input=prompt,
         instructions=BOARD_CHAT_INSTRUCTIONS,
-        text=BOARD_CHAT_TEXT_FORMAT,
+        text=_board_chat_text_format(column_reference),
     )
     try:
         return AIChatCompletion.model_validate_json(output)

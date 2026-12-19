@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import openai_client
 from app import app, database
-from database import AIChatMessage
+from database import AIChatMessage, DEFAULT_COLUMN_TITLES
 
 
 @pytest.fixture
@@ -76,6 +76,10 @@ def test_chat_sends_server_board_and_only_recent_history(
     request_payload = json.loads(request_arguments["input"])
     assert request_payload == {
         "board": expected_board,
+        "column_reference": [
+            {"column_id": column["id"], "column_title": column["title"]}
+            for column in expected_board["columns"]
+        ],
         "conversation_history": [
             {
                 "role": "user" if index % 2 == 0 else "assistant",
@@ -87,6 +91,9 @@ def test_chat_sends_server_board_and_only_recent_history(
     }
     assert request_arguments["model"] == openai_client.DEFAULT_MODEL
     assert "Never add or remove columns." in request_arguments["instructions"]
+    assert "Never use a column title, column array index" in request_arguments[
+        "instructions"
+    ]
     text_format = request_arguments["text"]["format"]
     assert text_format["type"] == "json_schema"
     assert text_format["strict"] is True
@@ -101,6 +108,29 @@ def test_chat_sends_server_board_and_only_recent_history(
         == ["type", "card_id", "column_id", "title", "details", "position"]
         for variant in operation_variants
     )
+    expected_column_ids = [column["id"] for column in expected_board["columns"]]
+    target_column_variants = [
+        variant
+        for variant in operation_variants
+        if variant["properties"]["column_id"]["type"] == "string"
+    ]
+    assert len(target_column_variants) == 3
+    for variant in target_column_variants:
+        assert variant["properties"]["column_id"]["enum"] == expected_column_ids
+        assert all(
+            column["id"] in variant["properties"]["column_id"]["description"]
+            and column["title"]
+            in variant["properties"]["column_id"]["description"]
+            for column in expected_board["columns"]
+        )
+    move_schema = next(
+        variant
+        for variant in operation_variants
+        if variant["properties"]["type"]["enum"] == ["move_card"]
+    )
+    assert "not a column index" in move_schema["properties"]["position"][
+        "description"
+    ]
 
 
 def test_text_only_chat_saves_history_without_changing_the_board(
@@ -190,6 +220,147 @@ def test_chat_applies_all_supported_operations_atomically(
     assert [
         message.content for message in database.get_recent_ai_messages(user.id)
     ] == ["Update several items on my board.", "I updated several cards."]
+
+
+@pytest.mark.parametrize(
+    "target_index",
+    range(len(DEFAULT_COLUMN_TITLES)),
+    ids=DEFAULT_COLUMN_TITLES,
+)
+def test_ai_create_targets_each_column_by_id(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    target_index: int,
+) -> None:
+    user = database.get_user_by_username("user")
+    assert user is not None
+    board = database.get_board_for_user(user.id)
+    assert board is not None
+    target_column = board.columns[target_index]
+    title = f"AI create target {target_index}"
+    _mock_openai(
+        monkeypatch,
+        _structured_response(
+            "I created the card.",
+            [
+                _operation(
+                    "create_card",
+                    column_id=target_column.id,
+                    title=title,
+                    details="Created by a column placement test.",
+                )
+            ],
+        ),
+    )
+
+    response = client.post(
+        "/api/users/user/ai/chat",
+        json={"message": f"Create {title} in {target_column.title}."},
+    )
+
+    assert response.status_code == 200
+    result = database.get_board_for_user(user.id)
+    assert result is not None
+    locations = [
+        column.id
+        for column in result.columns
+        for card in column.cards
+        if card.title == title
+    ]
+    assert locations == [target_column.id]
+
+
+@pytest.mark.parametrize(
+    "target_index",
+    range(len(DEFAULT_COLUMN_TITLES)),
+    ids=DEFAULT_COLUMN_TITLES,
+)
+def test_ai_move_targets_each_column_by_id(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    target_index: int,
+) -> None:
+    user = database.get_user_by_username("user")
+    assert user is not None
+    board = database.get_board_for_user(user.id)
+    assert board is not None
+    target_column = board.columns[target_index]
+    source_column = board.columns[(target_index + 1) % len(board.columns)]
+    card = source_column.cards[0]
+    _mock_openai(
+        monkeypatch,
+        _structured_response(
+            "I moved the card.",
+            [
+                _operation(
+                    "move_card",
+                    card_id=card.id,
+                    column_id=target_column.id,
+                    position=0,
+                )
+            ],
+        ),
+    )
+
+    response = client.post(
+        "/api/users/user/ai/chat",
+        json={
+            "message": f"Move {card.title} from {source_column.title} to "
+            f"{target_column.title}."
+        },
+    )
+
+    assert response.status_code == 200
+    result = database.get_board_for_user(user.id)
+    assert result is not None
+    locations = [
+        column.id
+        for column in result.columns
+        for result_card in column.cards
+        if result_card.id == card.id
+    ]
+    assert locations == [target_column.id]
+
+
+def test_ai_move_into_empty_column_starts_at_zero(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = database.get_user_by_username("user")
+    assert user is not None
+    board = database.get_board_for_user(user.id)
+    assert board is not None
+    source_column = board.columns[2]
+    target_column = board.columns[4]
+    moving_card = source_column.cards[0]
+    for card in target_column.cards:
+        assert database.delete_card(card.id)
+    _mock_openai(
+        monkeypatch,
+        _structured_response(
+            "I moved the card into the empty column.",
+            [
+                _operation(
+                    "move_card",
+                    card_id=moving_card.id,
+                    column_id=target_column.id,
+                    position=0,
+                )
+            ],
+        ),
+    )
+
+    response = client.post(
+        "/api/users/user/ai/chat",
+        json={"message": f"Move {moving_card.title} to Done."},
+    )
+
+    assert response.status_code == 200
+    result = database.get_board_for_user(user.id)
+    assert result is not None
+    assert [(card.id, card.position) for card in result.columns[4].cards] == [
+        (moving_card.id, 0)
+    ]
 
 
 def test_invalid_structured_output_is_rejected_without_changes(
@@ -334,5 +505,37 @@ def test_chat_history_endpoint_returns_saved_messages_without_openai(
 
 def test_chat_history_endpoint_rejects_unknown_user(client: TestClient) -> None:
     response = client.get("/api/users/missing/ai/chat")
+
+    assert response.status_code == 404
+
+
+def test_clear_chat_history_only_deletes_the_selected_users_messages(
+    client: TestClient,
+) -> None:
+    user = database.get_user_by_username("user")
+    another_user = database.create_user("another")
+    assert user is not None
+    another_board = database.create_board(another_user.id)
+    database.save_ai_chat_message(user.id, "user", "Clear my conversation.")
+    database.save_ai_chat_message(user.id, "assistant", "Okay.")
+    database.save_ai_chat_message(another_user.id, "user", "Keep my conversation.")
+    user_board_before = database.get_board_for_user(user.id)
+    another_board_before = database.get_board_for_user(another_user.id)
+    assert user_board_before is not None
+    assert another_board_before is not None
+
+    response = client.delete("/api/users/user/ai/chat/history")
+
+    assert response.status_code == 204
+    assert database.get_ai_chat_history(user.id) == []
+    assert database.get_ai_chat_history(another_user.id) == [
+        AIChatMessage(role="user", content="Keep my conversation.")
+    ]
+    assert database.get_board_for_user(user.id) == user_board_before
+    assert database.get_board_for_user(another_user.id) == another_board_before
+
+
+def test_clear_chat_history_rejects_unknown_user(client: TestClient) -> None:
+    response = client.delete("/api/users/missing/ai/chat/history")
 
     assert response.status_code == 404
