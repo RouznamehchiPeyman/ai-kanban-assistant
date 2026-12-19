@@ -5,10 +5,10 @@ A Kanban board with an AI assistant that reads and edits the board using OpenAI 
 ## Demo
 
 <!-- Add a screenshot at docs/images/board.png. -->
-![Kanban board](docs/images/board.png)
+![Kanban board](docs/images/board.webp)
 
 <!-- Add a screenshot at docs/images/ai-chat.png. -->
-![AI chat](docs/images/ai-chat.png)
+![AI chat](docs/images/ai-chat.webp)
 
 ## Features
 
