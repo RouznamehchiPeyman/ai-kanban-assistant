@@ -10,6 +10,7 @@ This directory contains the FastAPI backend and SQLite data layer. The API owns 
 - `database.py` defines the SQLite schema, data models, startup seed, board/card operations, and chat history storage.
 - `openai_client.py` calls the OpenAI Responses API, reads `OPENAI_API_KEY` and `OPENAI_MODEL`, and maps missing-key, timeout, and request failures to errors.
 - `ai_chat.py` builds the board-aware prompt and Structured Output schema and validates the AI response with Pydantic.
+- `limits.py` defines the maximum lengths for card titles, card details, column titles, and chat messages. Request models and AI operations apply them after trimming.
 - `static/` contains the static site served from `/`.
 - `test_app.py` tests startup and HTTP routes.
 - `test_database.py` tests schema, constraints, cascading deletes, card ordering, and AI result transactions.

@@ -1,0 +1,4 @@
+export const CARD_TITLE_MAX_LENGTH = 200;
+export const CARD_DETAILS_MAX_LENGTH = 2000;
+export const COLUMN_TITLE_MAX_LENGTH = 50;
+export const CHAT_MESSAGE_MAX_LENGTH = 2000;

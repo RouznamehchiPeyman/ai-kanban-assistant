@@ -8,6 +8,12 @@ from fastapi.testclient import TestClient
 import openai_client
 from app import app, database
 from database import AIChatMessage, DEFAULT_COLUMN_TITLES
+from limits import (
+    CARD_DETAILS_MAX_LENGTH,
+    CARD_TITLE_MAX_LENGTH,
+    CHAT_MESSAGE_MAX_LENGTH,
+    COLUMN_TITLE_MAX_LENGTH,
+)
 
 
 @pytest.fixture
@@ -597,3 +603,68 @@ def test_clear_chat_history_rejects_unknown_user(client: TestClient) -> None:
     response = client.delete("/api/users/missing/ai/chat/history")
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("message", ["   ", "m" * (CHAT_MESSAGE_MAX_LENGTH + 1)])
+def test_chat_rejects_blank_and_too_long_messages(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    mocked_client, _ = _mock_openai(monkeypatch)
+
+    response = client.post("/api/users/user/ai/chat", json={"message": message})
+
+    assert response.status_code == 422
+    mocked_client.responses.create.assert_not_called()
+
+
+def test_chat_accepts_a_max_length_message_after_trimming(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_openai(monkeypatch, _structured_response("Got it."))
+    message = "m" * CHAT_MESSAGE_MAX_LENGTH
+
+    response = client.post(
+        "/api/users/user/ai/chat", json={"message": f"  {message}  "}
+    )
+
+    assert response.status_code == 200
+    user = database.get_user_by_username("user")
+    assert user is not None
+    assert database.get_recent_ai_messages(user.id)[0].content == message
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("card_title", "t" * (CARD_TITLE_MAX_LENGTH + 1)),
+        ("card_details", "d" * (CARD_DETAILS_MAX_LENGTH + 1)),
+        ("column_title", "c" * (COLUMN_TITLE_MAX_LENGTH + 1)),
+    ],
+)
+def test_ai_operations_over_text_limits_are_rejected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str, value: str
+) -> None:
+    user = database.get_user_by_username("user")
+    assert user is not None
+    before = database.get_board_for_user(user.id)
+    assert before is not None
+    column_id = before.columns[0].id
+    operation = {
+        "card_title": _operation(
+            "create_card", column_id=column_id, title=value, details=""
+        ),
+        "card_details": _operation(
+            "create_card", column_id=column_id, title="Valid", details=value
+        ),
+        "column_title": _operation(
+            "rename_column", column_id=column_id, title=value
+        ),
+    }[field]
+    _mock_openai(monkeypatch, _structured_response("Done.", [operation]))
+
+    response = client.post(
+        "/api/users/user/ai/chat", json={"message": "Change my board."}
+    )
+
+    assert response.status_code == 502
+    assert database.get_board_for_user(user.id) == before

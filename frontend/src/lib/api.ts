@@ -15,7 +15,9 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
   });
 
   if (!response.ok) {
-    const body = (await response.json()) as { detail?: unknown };
+    const body = (await response.json().catch(() => ({}))) as {
+      detail?: unknown;
+    };
     const message =
       typeof body.detail === "string"
         ? body.detail

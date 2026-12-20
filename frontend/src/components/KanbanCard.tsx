@@ -3,6 +3,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import clsx from "clsx";
 import type { Card } from "@/lib/kanban";
+import { CARD_DETAILS_MAX_LENGTH, CARD_TITLE_MAX_LENGTH } from "@/lib/limits";
 
 type KanbanCardProps = {
   card: Card;
@@ -30,6 +31,9 @@ export const KanbanCard = ({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!title.trim()) {
+      return;
+    }
     const updated = await onUpdate(card.id, title.trim(), details.trim());
     if (updated) {
       setIsEditing(false);
@@ -58,6 +62,7 @@ export const KanbanCard = ({
           >
             <input
               aria-label="Edit card title"
+              maxLength={CARD_TITLE_MAX_LENGTH}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               className="w-full rounded-xl border border-[var(--stroke)] px-3 py-2 text-sm font-medium text-[var(--navy-dark)]"
@@ -66,6 +71,7 @@ export const KanbanCard = ({
             />
             <textarea
               aria-label="Edit card details"
+              maxLength={CARD_DETAILS_MAX_LENGTH}
               value={details}
               onChange={(event) => setDetails(event.target.value)}
               rows={3}

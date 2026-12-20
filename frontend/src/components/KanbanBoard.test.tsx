@@ -3,6 +3,12 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KanbanBoard } from "@/components/KanbanBoard";
 import { initialData, type BoardData } from "@/lib/kanban";
+import {
+  CARD_DETAILS_MAX_LENGTH,
+  CARD_TITLE_MAX_LENGTH,
+  CHAT_MESSAGE_MAX_LENGTH,
+  COLUMN_TITLE_MAX_LENGTH,
+} from "@/lib/limits";
 
 const api = vi.hoisted(() => ({
   fetchBoard: vi.fn(),
@@ -437,5 +443,83 @@ describe("KanbanBoard", () => {
       "Could not send your message: AI is unavailable"
     );
     expect(screen.getByLabelText("Message")).toHaveValue("Help me.");
+  });
+
+  it("caps board and chat inputs at their length limits", async () => {
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+    const column = getFirstColumn();
+
+    const fillPastLimit = async (input: HTMLElement, limit: number) => {
+      await userEvent.clear(input);
+      await userEvent.click(input);
+      await userEvent.paste("x".repeat(limit + 1));
+      expect(input).toHaveValue("x".repeat(limit));
+    };
+
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add a card/i })
+    );
+    await fillPastLimit(
+      within(column).getByPlaceholderText("Card title"),
+      CARD_TITLE_MAX_LENGTH
+    );
+    await fillPastLimit(
+      within(column).getByPlaceholderText("Details"),
+      CARD_DETAILS_MAX_LENGTH
+    );
+    await fillPastLimit(screen.getByLabelText("Message"), CHAT_MESSAGE_MAX_LENGTH);
+    await fillPastLimit(
+      within(column).getByLabelText("Column title"),
+      COLUMN_TITLE_MAX_LENGTH
+    );
+  });
+
+  it("does not save whitespace-only card or column titles", async () => {
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    const column = getFirstColumn();
+    const firstCard = initialData.cards[initialData.columns[0].cardIds[0]];
+
+    const columnTitle = within(column).getByLabelText("Column title");
+    await userEvent.clear(columnTitle);
+    await userEvent.type(columnTitle, "   ");
+    await userEvent.tab();
+    expect(columnTitle).toHaveValue(initialData.columns[0].title);
+    expect(api.renameColumn).not.toHaveBeenCalled();
+
+    await userEvent.click(
+      within(column).getByRole("button", { name: `Edit ${firstCard.title}` })
+    );
+    const titleInput = within(column).getByLabelText("Edit card title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "   ");
+    await userEvent.click(within(column).getByRole("button", { name: "Save" }));
+    expect(api.editCard).not.toHaveBeenCalled();
+    expect(titleInput).toBeInTheDocument();
+
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add a card/i })
+    );
+    await userEvent.type(within(column).getByPlaceholderText("Card title"), "   ");
+    await userEvent.click(
+      within(column).getByRole("button", { name: /add card/i })
+    );
+    expect(api.createCard).not.toHaveBeenCalled();
+  });
+
+  it("does not send a whitespace-only chat message", async () => {
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+
+    await userEvent.type(screen.getByLabelText("Message"), "   ");
+
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(api.sendAIChatMessage).not.toHaveBeenCalled();
   });
 });

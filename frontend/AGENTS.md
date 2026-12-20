@@ -16,6 +16,7 @@ This directory contains the Next.js Kanban MVP. The board loads and saves throug
 - `src/components/KanbanCardPreview.tsx` renders the drag overlay.
 - `src/components/NewCardForm.tsx` owns the add-card form state.
 - `src/lib/api.ts` contains same-origin requests to the FastAPI board API for user `user`.
+- `src/lib/limits.ts` defines input length limits that match `backend/limits.py`.
 - `src/lib/kanban.ts` defines board types, demo fixture data, and card movement helpers.
 
 ## Current behavior

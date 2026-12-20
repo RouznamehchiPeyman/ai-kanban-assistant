@@ -2,6 +2,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import app, database
+from limits import (
+    CARD_DETAILS_MAX_LENGTH,
+    CARD_TITLE_MAX_LENGTH,
+    COLUMN_TITLE_MAX_LENGTH,
+)
 
 
 @pytest.fixture
@@ -177,3 +182,42 @@ def test_api_keeps_users_boards_and_cards_isolated(client) -> None:
         f"/api/users/another/board/cards/{primary_card_id}",
         json={"title": "Cross-user edit", "details": ""},
     ).status_code == 404
+
+
+def test_board_text_limits_apply_after_trimming(client) -> None:
+    board = client.get("/api/users/user/board").json()
+    column_id = board["columns"][0]["id"]
+    cards_url = f"/api/users/user/board/columns/{column_id}/cards"
+
+    created = client.post(
+        cards_url,
+        json={
+            "title": f"  {'t' * CARD_TITLE_MAX_LENGTH}  ",
+            "details": f"  {'d' * CARD_DETAILS_MAX_LENGTH}  ",
+        },
+    )
+    assert created.status_code == 201
+    card = created.json()
+    assert card["title"] == "t" * CARD_TITLE_MAX_LENGTH
+    assert card["details"] == "d" * CARD_DETAILS_MAX_LENGTH
+    card_url = f"/api/users/user/board/cards/{card['id']}"
+
+    for body in (
+        {"title": "   "},
+        {"title": "t" * (CARD_TITLE_MAX_LENGTH + 1)},
+        {"title": "Valid", "details": "d" * (CARD_DETAILS_MAX_LENGTH + 1)},
+    ):
+        assert client.post(cards_url, json=body).status_code == 422
+        assert (
+            client.patch(card_url, json={"details": "", **body}).status_code == 422
+        )
+
+    column_url = f"/api/users/user/board/columns/{column_id}"
+    for title in ("", "   ", "c" * (COLUMN_TITLE_MAX_LENGTH + 1)):
+        assert client.patch(column_url, json={"title": title}).status_code == 422
+    renamed = client.patch(
+        column_url, json={"title": f" {'c' * COLUMN_TITLE_MAX_LENGTH} "}
+    )
+    assert renamed.json()["title"] == "c" * COLUMN_TITLE_MAX_LENGTH
+
+    assert client.get("/api/users/user/board").json()["cards"][card["id"]] == card

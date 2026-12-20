@@ -1,17 +1,23 @@
 import json
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from openai.types.responses import ResponseTextConfigParam
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
-    field_validator,
     model_validator,
 )
 
 from database import AIChatMessage
+from limits import (
+    CARD_DETAILS_MAX_LENGTH,
+    CARD_TITLE_MAX_LENGTH,
+    CHAT_MESSAGE_MAX_LENGTH,
+    COLUMN_TITLE_MAX_LENGTH,
+)
 from openai_client import create_openai_response
 
 BOARD_CHAT_INSTRUCTIONS = (
@@ -23,7 +29,10 @@ BOARD_CHAT_INSTRUCTIONS = (
     "column title, column array index, or card position as column_id. The "
     "position field is only a zero-based card position within the target column; "
     "use null to append. Set fields that do not apply to an operation to null. "
-    "Never add or remove columns."
+    "Never add or remove columns. Keep card titles within "
+    f"{CARD_TITLE_MAX_LENGTH} characters, card details within "
+    f"{CARD_DETAILS_MAX_LENGTH} characters, and column titles within "
+    f"{COLUMN_TITLE_MAX_LENGTH} characters."
 )
 
 
@@ -146,35 +155,25 @@ def _board_chat_text_format(
     }
 
 
-def _column_reference(board: dict[str, object]) -> list[dict[str, str]]:
-    columns = board.get("columns")
-    if not isinstance(columns, list):
-        raise ValueError("Board context must contain a columns list.")
+def _column_reference(board: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        {"column_id": column["id"], "column_title": column["title"]}
+        for column in board["columns"]
+    ]
 
-    reference: list[dict[str, str]] = []
-    for column in columns:
-        if not isinstance(column, dict):
-            raise ValueError("Board context contains an invalid column.")
-        column_id = column.get("id")
-        title = column.get("title")
-        if not isinstance(column_id, str) or not isinstance(title, str):
-            raise ValueError("Board context columns must have an ID and title.")
-        reference.append({"column_id": column_id, "column_title": title})
-    return reference
+
+TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 class AIChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    message: str = Field(min_length=1)
-
-    @field_validator("message")
-    @classmethod
-    def message_must_not_be_blank(cls, value: str) -> str:
-        message = value.strip()
-        if not message:
-            raise ValueError("Message must not be blank.")
-        return message
+    message: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=CHAT_MESSAGE_MAX_LENGTH
+        ),
+    ]
 
 
 class BoardOperation(BaseModel):
@@ -189,8 +188,8 @@ class BoardOperation(BaseModel):
     ]
     card_id: str | None = None
     column_id: str | None = None
-    title: str | None = None
-    details: str | None = None
+    title: TrimmedText | None = None
+    details: TrimmedText | None = None
     position: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
@@ -217,6 +216,15 @@ class BoardOperation(BaseModel):
             value = values[field]
             if value is None or (field != "details" and not str(value).strip()):
                 raise ValueError(f"{self.type} requires {field}.")
+        title_max_length = (
+            COLUMN_TITLE_MAX_LENGTH
+            if self.type == "rename_column"
+            else CARD_TITLE_MAX_LENGTH
+        )
+        if self.title is not None and len(self.title) > title_max_length:
+            raise ValueError(f"{self.type} title is too long.")
+        if self.details is not None and len(self.details) > CARD_DETAILS_MAX_LENGTH:
+            raise ValueError(f"{self.type} details are too long.")
         for field, value in values.items():
             if field not in allowed_fields[self.type] and value is not None:
                 raise ValueError(f"{self.type} does not accept {field}.")
@@ -226,16 +234,8 @@ class BoardOperation(BaseModel):
 class AIChatCompletion(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    message: str = Field(min_length=1)
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     board_update: list[BoardOperation] | None = None
-
-    @field_validator("message")
-    @classmethod
-    def response_message_must_not_be_blank(cls, value: str) -> str:
-        message = value.strip()
-        if not message:
-            raise ValueError("Response message must not be blank.")
-        return message
 
 
 class InvalidAIOutputError(ValueError):
@@ -243,7 +243,7 @@ class InvalidAIOutputError(ValueError):
 
 
 async def generate_board_chat_response(
-    board: dict[str, object],
+    board: dict[str, Any],
     message: str,
     history: list[AIChatMessage],
 ) -> AIChatCompletion:

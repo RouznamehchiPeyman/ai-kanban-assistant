@@ -1,10 +1,10 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Annotated, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Response, status
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ai_chat import (
     AIChatRequest,
@@ -12,6 +12,11 @@ from ai_chat import (
     generate_board_chat_response,
 )
 from database import Board, BoardDatabase, Card, InvalidBoardOperationError
+from limits import (
+    CARD_DETAILS_MAX_LENGTH,
+    CARD_TITLE_MAX_LENGTH,
+    COLUMN_TITLE_MAX_LENGTH,
+)
 from openai_client import (
     MissingOpenAIAPIKeyError,
     OpenAIRequestError,
@@ -32,18 +37,36 @@ app = FastAPI(title="Project Management MVP", lifespan=lifespan)
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+ColumnTitle = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=COLUMN_TITLE_MAX_LENGTH
+    ),
+]
+CardTitle = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=CARD_TITLE_MAX_LENGTH
+    ),
+]
+CardDetails = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=CARD_DETAILS_MAX_LENGTH),
+]
+
+
 class ColumnRenameRequest(BaseModel):
-    title: str
+    title: ColumnTitle
 
 
 class CardCreateRequest(BaseModel):
-    title: str
-    details: str = ""
+    title: CardTitle
+    details: CardDetails = ""
 
 
 class CardUpdateRequest(BaseModel):
-    title: str
-    details: str
+    title: CardTitle
+    details: CardDetails
 
 
 class CardMoveRequest(BaseModel):
@@ -88,12 +111,12 @@ def _card_json(card: Card) -> dict[str, str]:
 
 
 @app.get("/api/users/{username}/board")
-async def read_board(username: str) -> dict[str, object]:
+def read_board(username: str) -> dict[str, object]:
     return _board_json(_board_for_username(username))
 
 
 @app.patch("/api/users/{username}/board/columns/{column_id}")
-async def rename_board_column(
+def rename_board_column(
     username: str, column_id: str, request: ColumnRenameRequest
 ) -> dict[str, str]:
     board = _board_for_username(username)
@@ -106,7 +129,7 @@ async def rename_board_column(
     "/api/users/{username}/board/columns/{column_id}/cards",
     status_code=status.HTTP_201_CREATED,
 )
-async def create_board_card(
+def create_board_card(
     username: str, column_id: str, request: CardCreateRequest
 ) -> dict[str, str]:
     board = _board_for_username(username)
@@ -117,7 +140,7 @@ async def create_board_card(
 
 
 @app.patch("/api/users/{username}/board/cards/{card_id}")
-async def update_board_card(
+def update_board_card(
     username: str, card_id: str, request: CardUpdateRequest
 ) -> dict[str, str]:
     board = _board_for_username(username)
@@ -131,7 +154,7 @@ async def update_board_card(
 
 
 @app.patch("/api/users/{username}/board/cards/{card_id}/move")
-async def move_board_card(
+def move_board_card(
     username: str, card_id: str, request: CardMoveRequest
 ) -> dict[str, str]:
     board = _board_for_username(username)
@@ -151,7 +174,7 @@ async def move_board_card(
     "/api/users/{username}/board/cards/{card_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def delete_board_card(username: str, card_id: str) -> Response:
+def delete_board_card(username: str, card_id: str) -> Response:
     board = _board_for_username(username)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
@@ -162,7 +185,7 @@ async def delete_board_card(username: str, card_id: str) -> Response:
 
 
 @app.get("/api/hello")
-async def hello() -> dict[str, str]:
+def hello() -> dict[str, str]:
     return {"message": "Hello from FastAPI"}
 
 
@@ -230,7 +253,7 @@ async def chat_with_board(
 
 
 @app.get("/api/users/{username}/ai/chat")
-async def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]:
+def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]:
     user = database.get_user_by_username(username)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -247,7 +270,7 @@ async def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]
     "/api/users/{username}/ai/chat/history",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def clear_ai_chat_history(username: str) -> Response:
+def clear_ai_chat_history(username: str) -> Response:
     user = database.get_user_by_username(username)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")

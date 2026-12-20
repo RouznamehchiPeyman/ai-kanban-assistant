@@ -7,6 +7,7 @@ import {
   sendAIChatMessage,
   type ChatMessage,
 } from "@/lib/api";
+import { CHAT_MESSAGE_MAX_LENGTH } from "@/lib/limits";
 
 type AIChatSidebarProps = {
   onBoardUpdate: () => Promise<boolean>;
@@ -185,6 +186,7 @@ export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
           value={input}
           onChange={(event) => setInput(event.target.value)}
           placeholder="Ask about your board..."
+          maxLength={CHAT_MESSAGE_MAX_LENGTH}
           rows={3}
           disabled={isLoadingHistory || isSending}
           className="w-full resize-y rounded-xl border border-[var(--stroke)] bg-white px-3 py-2 text-sm text-[var(--navy-dark)] outline-none transition focus:border-[var(--primary-blue)] disabled:bg-[var(--surface)]"

@@ -5,6 +5,7 @@ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import type { Card, Column } from "@/lib/kanban";
 import { KanbanCard } from "@/components/KanbanCard";
 import { NewCardForm } from "@/components/NewCardForm";
+import { COLUMN_TITLE_MAX_LENGTH } from "@/lib/limits";
 
 type KanbanColumnProps = {
   column: Column;
@@ -73,6 +74,7 @@ export const KanbanColumn = ({
             value={titleDraft}
             onChange={(event) => setTitleDraft(event.target.value)}
             onBlur={() => void saveTitle()}
+            maxLength={COLUMN_TITLE_MAX_LENGTH}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
