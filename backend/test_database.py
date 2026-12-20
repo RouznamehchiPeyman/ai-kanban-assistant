@@ -2,6 +2,7 @@ import sqlite3
 
 import pytest
 
+from ai_chat import BoardOperation
 from database import (
     BoardDatabase,
     DEFAULT_COLUMN_TITLES,
@@ -257,22 +258,8 @@ def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) 
     column = before.columns[0]
 
     operations = [
-        {
-            "type": "rename_column",
-            "card_id": None,
-            "column_id": column.id,
-            "title": "Changed",
-            "details": None,
-            "position": None,
-        },
-        {
-            "type": "delete_card",
-            "card_id": "not-on-this-board",
-            "column_id": None,
-            "title": None,
-            "details": None,
-            "position": None,
-        },
+        BoardOperation(type="rename_column", column_id=column.id, title="Changed"),
+        BoardOperation(type="delete_card", card_id="not-on-this-board"),
     ]
     with pytest.raises(InvalidBoardOperationError):
         database.apply_ai_chat_result(

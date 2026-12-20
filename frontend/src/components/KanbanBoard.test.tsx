@@ -240,7 +240,9 @@ describe("KanbanBoard", () => {
     await userEvent.type(input, "New Name");
     await userEvent.tab();
 
-    expect(await within(column).findByDisplayValue("New Name")).toBeInTheDocument();
+    expect(
+      await within(getFirstColumn()).findByDisplayValue("New Name")
+    ).toBeInTheDocument();
     expect(api.renameColumn).toHaveBeenCalledWith(
       initialData.columns[0].id,
       "New Name"
@@ -384,6 +386,42 @@ describe("KanbanBoard", () => {
     expect(await screen.findByText("AI card one")).toBeInTheDocument();
     expect(await screen.findByText("AI card two")).toBeInTheDocument();
     expect(api.fetchBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows refreshed column titles and card text after an AI update", async () => {
+    const updatedBoard = structuredClone(initialData);
+    const firstColumn = updatedBoard.columns[0];
+    const firstCardId = firstColumn.cardIds[0];
+    firstColumn.title = "AI renamed";
+    updatedBoard.cards[firstCardId] = {
+      id: firstCardId,
+      title: "AI edited title",
+      details: "AI edited details",
+    };
+    api.fetchBoard
+      .mockResolvedValueOnce(structuredClone(initialData))
+      .mockResolvedValueOnce(updatedBoard);
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+
+    await userEvent.type(screen.getByLabelText("Message"), "Update the board.");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    const column = getFirstColumn();
+    expect(
+      await within(column).findByDisplayValue("AI renamed")
+    ).toHaveAccessibleName("Column title");
+    await userEvent.click(
+      within(column).getByRole("button", { name: "Edit AI edited title" })
+    );
+    expect(within(column).getByLabelText("Edit card title")).toHaveValue(
+      "AI edited title"
+    );
+    expect(within(column).getByLabelText("Edit card details")).toHaveValue(
+      "AI edited details"
+    );
   });
 
   it("shows a clear error when chat submission fails", async () => {

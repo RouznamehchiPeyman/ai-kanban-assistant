@@ -1,11 +1,14 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 import os
 import sqlite3
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from ai_chat import BoardOperation
 
 DATABASE_PATH = Path(
     os.environ.get(
@@ -457,7 +460,7 @@ class BoardDatabase:
         self,
         user_id: str,
         board_id: str,
-        operations: Sequence[Mapping[str, object]],
+        operations: Sequence["BoardOperation"],
         user_message: str,
         assistant_message: str,
     ) -> Board:
@@ -479,70 +482,42 @@ class BoardDatabase:
                 )
             }
             for operation in operations:
-                operation_type = operation.get("type")
-                if operation_type == "create_card":
-                    column_id = self._required_operation_text(operation, "column_id")
-                    if column_id not in column_ids:
-                        raise self._invalid_operation_id()
+                if operation.type == "create_card":
+                    self._require_board_column(operation.column_id, column_ids)
                     self.create_card(
-                        column_id,
-                        self._required_operation_text(operation, "title"),
-                        self._required_operation_text(operation, "details"),
+                        operation.column_id,
+                        operation.title,
+                        operation.details,
                         connection=connection,
                     )
-                elif operation_type == "edit_card":
-                    card = self._board_card(
-                        operation, "card_id", column_ids, connection
-                    )
-                    updated = self.update_card(
-                        card.id,
-                        self._required_operation_text(operation, "title"),
-                        self._required_operation_text(operation, "details"),
+                elif operation.type == "edit_card":
+                    self._require_board_card(operation.card_id, column_ids, connection)
+                    self.update_card(
+                        operation.card_id,
+                        operation.title,
+                        operation.details,
                         connection=connection,
                     )
-                    if updated is None:
-                        raise self._invalid_operation_id()
-                elif operation_type == "move_card":
-                    card = self._board_card(
-                        operation, "card_id", column_ids, connection
-                    )
-                    column_id = self._required_operation_text(operation, "column_id")
-                    if column_id not in column_ids:
-                        raise self._invalid_operation_id()
-                    position = operation.get("position")
-                    if position is not None and (
-                        not isinstance(position, int)
-                        or isinstance(position, bool)
-                        or position < 0
-                    ):
-                        raise self._invalid_operation()
-                    moved = self.move_card(
-                        card.id,
-                        column_id,
-                        position,
+                elif operation.type == "move_card":
+                    self._require_board_card(operation.card_id, column_ids, connection)
+                    self._require_board_column(operation.column_id, column_ids)
+                    self.move_card(
+                        operation.card_id,
+                        operation.column_id,
+                        operation.position,
                         connection=connection,
                     )
-                    if moved is None:
-                        raise self._invalid_operation_id()
-                elif operation_type == "delete_card":
-                    card = self._board_card(
-                        operation, "card_id", column_ids, connection
-                    )
-                    if not self.delete_card(card.id, connection=connection):
-                        raise self._invalid_operation_id()
-                elif operation_type == "rename_column":
-                    column_id = self._required_operation_text(operation, "column_id")
-                    if column_id not in column_ids:
-                        raise self._invalid_operation_id()
-                    if not self.rename_column(
+                elif operation.type == "delete_card":
+                    self._require_board_card(operation.card_id, column_ids, connection)
+                    self.delete_card(operation.card_id, connection=connection)
+                elif operation.type == "rename_column":
+                    self._require_board_column(operation.column_id, column_ids)
+                    self.rename_column(
                         board_id,
-                        column_id,
-                        self._required_operation_text(operation, "title"),
+                        operation.column_id,
+                        operation.title,
                         connection=connection,
-                    ):
-                        raise self._invalid_operation_id()
-                else:
-                    raise self._invalid_operation()
+                    )
 
             self.save_ai_chat_message(
                 user_id, "user", user_message, connection=connection
@@ -572,33 +547,17 @@ class BoardDatabase:
                 (user_id, role, content),
             )
 
-    def _board_card(
-        self,
-        operation: Mapping[str, object],
-        field: str,
-        column_ids: set[str],
-        connection: sqlite3.Connection,
-    ) -> Card:
-        card_id = self._required_operation_text(operation, field)
+    def _require_board_card(
+        self, card_id: str, column_ids: set[str], connection: sqlite3.Connection
+    ) -> None:
         card = self.get_card(card_id, connection=connection)
         if card is None or card.column_id not in column_ids:
             raise self._invalid_operation_id()
-        return card
 
-    @staticmethod
-    def _required_operation_text(
-        operation: Mapping[str, object], field: str
-    ) -> str:
-        value = operation.get(field)
-        if not isinstance(value, str) or not value.strip():
-            raise BoardDatabase._invalid_operation()
-        return value
-
-    @staticmethod
-    def _invalid_operation() -> InvalidBoardOperationError:
-        return InvalidBoardOperationError(
-            "The AI returned an invalid board operation."
-        )
+    @classmethod
+    def _require_board_column(cls, column_id: str, column_ids: set[str]) -> None:
+        if column_id not in column_ids:
+            raise cls._invalid_operation_id()
 
     @staticmethod
     def _invalid_operation_id() -> InvalidBoardOperationError:

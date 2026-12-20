@@ -215,7 +215,7 @@ class BoardOperation(BaseModel):
         }
         for field in required_fields[self.type]:
             value = values[field]
-            if value is None or (isinstance(value, str) and not value.strip()):
+            if value is None or (field != "details" and not str(value).strip()):
                 raise ValueError(f"{self.type} requires {field}.")
         for field, value in values.items():
             if field not in allowed_fields[self.type] and value is not None:
@@ -226,7 +226,7 @@ class BoardOperation(BaseModel):
 class AIChatCompletion(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    message: str = Field(min_length=1, max_length=500)
+    message: str = Field(min_length=1)
     board_update: list[BoardOperation] | None = None
 
     @field_validator("message")

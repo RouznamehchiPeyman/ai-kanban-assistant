@@ -169,7 +169,7 @@ export const KanbanBoard = () => {
       return false;
     }
     const result = await save(() =>
-      createCardRequest(columnId, title, details || "No details yet.")
+      createCardRequest(columnId, title, details)
     );
     if (!result.ok) {
       return false;
@@ -373,7 +373,7 @@ export const KanbanBoard = () => {
               <section className="grid min-w-full grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-5 xl:gap-3">
                 {board.columns.map((column) => (
                   <KanbanColumn
-                    key={column.id}
+                    key={`${column.id}:${column.title}`}
                     column={column}
                     cards={column.cardIds.map((cardId) => board.cards[cardId])}
                     onRename={handleRenameColumn}

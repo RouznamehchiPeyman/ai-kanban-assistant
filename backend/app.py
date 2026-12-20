@@ -209,14 +209,11 @@ async def chat_with_board(
             detail="The AI returned an invalid response; no changes were applied.",
         ) from error
 
-    operations = [
-        operation.model_dump() for operation in completion.board_update or []
-    ]
     try:
         updated_board = database.apply_ai_chat_result(
             user.id,
             board.id,
-            operations,
+            completion.board_update or [],
             request.message,
             completion.message,
         )

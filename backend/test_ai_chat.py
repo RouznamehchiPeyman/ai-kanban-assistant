@@ -159,6 +159,64 @@ def test_text_only_chat_saves_history_without_changing_the_board(
     ]
 
 
+def test_ai_can_create_and_edit_cards_with_empty_details(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = database.get_user_by_username("user")
+    assert user is not None
+    before = database.get_board_for_user(user.id)
+    assert before is not None
+    first_column = before.columns[0]
+    existing_card = first_column.cards[0]
+    _mock_openai(
+        monkeypatch,
+        _structured_response(
+            "Done.",
+            [
+                _operation(
+                    "create_card",
+                    column_id=first_column.id,
+                    title="Fix login",
+                    details="",
+                ),
+                _operation(
+                    "edit_card",
+                    card_id=existing_card.id,
+                    title="Renamed only",
+                    details="",
+                ),
+            ],
+        ),
+    )
+
+    response = client.post(
+        "/api/users/user/ai/chat",
+        json={"message": "Add Fix login and rename the first card."},
+    )
+
+    assert response.status_code == 200
+    after = database.get_board_for_user(user.id)
+    assert after is not None
+    cards = {card.title: card.details for card in after.columns[0].cards}
+    assert cards["Fix login"] == ""
+    assert cards["Renamed only"] == ""
+
+
+def test_long_ai_reply_is_accepted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    long_reply = "x" * 2000
+    _mock_openai(monkeypatch, _structured_response(long_reply))
+
+    response = client.post(
+        "/api/users/user/ai/chat",
+        json={"message": "Explain my board in detail."},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["message"] == long_reply
+
+
 def test_chat_applies_all_supported_operations_atomically(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

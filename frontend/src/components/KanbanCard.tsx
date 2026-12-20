@@ -109,7 +109,11 @@ export const KanbanCard = ({
                 type="button"
                 disabled={disabled}
                 onPointerDown={(event) => event.stopPropagation()}
-                onClick={() => setIsEditing(true)}
+                onClick={() => {
+                  setTitle(card.title);
+                  setDetails(card.details);
+                  setIsEditing(true);
+                }}
                 className="rounded-full border border-transparent px-2 py-1 text-xs font-semibold text-[var(--primary-blue)] transition hover:border-[var(--stroke)] disabled:opacity-50"
                 aria-label={`Edit ${card.title}`}
               >
