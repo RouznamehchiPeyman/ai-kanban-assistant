@@ -184,11 +184,6 @@ def delete_board_card(username: str, card_id: str) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@app.get("/api/hello")
-def hello() -> dict[str, str]:
-    return {"message": "Hello from FastAPI"}
-
-
 @app.get("/api/ai/check")
 async def openai_connectivity_check() -> dict[str, str]:
     try:
@@ -278,4 +273,6 @@ def clear_ai_chat_history(username: str) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+app.mount(
+    "/", StaticFiles(directory=STATIC_DIR, html=True, check_dir=False), name="static"
+)

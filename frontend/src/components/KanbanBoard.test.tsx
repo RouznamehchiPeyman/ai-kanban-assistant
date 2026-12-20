@@ -2,7 +2,8 @@ import { beforeEach, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KanbanBoard } from "@/components/KanbanBoard";
-import { initialData, type BoardData } from "@/lib/kanban";
+import type { BoardData } from "@/lib/kanban";
+import { initialData } from "@/test/fixtures";
 import {
   CARD_DETAILS_MAX_LENGTH,
   CARD_TITLE_MAX_LENGTH,

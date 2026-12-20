@@ -1,6 +1,6 @@
 import os
 
-from openai import APIError, APITimeoutError, AsyncOpenAI
+from openai import APIError, APITimeoutError, AsyncOpenAI, Omit, omit
 from openai.types.responses import ResponseTextConfigParam
 
 DEFAULT_MODEL = "gpt-6.1-terra"
@@ -23,8 +23,8 @@ class OpenAIRequestError(RuntimeError):
 async def create_openai_response(
     input: str,
     *,
-    instructions: str | None = None,
-    text: ResponseTextConfigParam | None = None,
+    instructions: str | Omit = omit,
+    text: ResponseTextConfigParam | Omit = omit,
 ) -> str:
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
@@ -37,15 +37,12 @@ async def create_openai_response(
         max_retries=0,
     )
     try:
-        if text is None:
-            response = await client.responses.create(model=model, input=input)
-        else:
-            response = await client.responses.create(
-                model=model,
-                input=input,
-                instructions=instructions,
-                text=text,
-            )
+        response = await client.responses.create(
+            model=model,
+            input=input,
+            instructions=instructions,
+            text=text,
+        )
     except APITimeoutError as error:
         raise OpenAITimeoutError("The OpenAI request timed out.") from error
     except APIError as error:

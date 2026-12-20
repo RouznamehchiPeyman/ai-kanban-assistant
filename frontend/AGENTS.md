@@ -17,7 +17,7 @@ This directory contains the Next.js Kanban MVP. The board loads and saves throug
 - `src/components/NewCardForm.tsx` owns the add-card form state.
 - `src/lib/api.ts` contains same-origin requests to the FastAPI board API for user `user`.
 - `src/lib/limits.ts` defines input length limits that match `backend/limits.py`.
-- `src/lib/kanban.ts` defines board types, demo fixture data, and card movement helpers.
+- `src/lib/kanban.ts` defines board types and card movement helpers.
 
 ## Current behavior
 
@@ -33,7 +33,8 @@ This directory contains the Next.js Kanban MVP. The board loads and saves throug
 - The full-width header sits above the board and chat. At 1280px and wider, the 360px chat sidebar is sticky beside the board; at 1440px all five columns fit without horizontal scrolling. Below 1280px, the chat stacks below the board. Successful replies trigger a fresh board read from the API.
 - Loading and API failures are shown in the board UI; failed changes do not replace the displayed board state.
 - The backend seeds the SQLite database with the demo board on first startup; the host file is `backend/data/kanban.sqlite3` and is mounted into the container.
-- `initialData` in `src/lib/kanban.ts` is a unit-test fixture; production board state comes from the API.
+- `initialData` in `src/test/fixtures.ts` is a unit-test fixture; production board state comes from the API.
+- Card moves update the board immediately and are reverted if the API request fails. Cards can also be moved with the keyboard.
 
 ## Stack
 

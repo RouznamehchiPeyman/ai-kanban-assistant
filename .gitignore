@@ -176,3 +176,7 @@ cython_debug/
 
 backend/test-data/
 
+
+# Generated build and test output
+backend/static/
+frontend/test-results/

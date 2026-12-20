@@ -56,7 +56,7 @@ def test_initialize_creates_sqlite_schema(database) -> None:
 
 def test_user_and_board_create_read_and_fixed_column_count(database) -> None:
     user = database.create_user("user")
-    assert database.get_user(user.id) == user
+    assert database.get_user_by_username(user.username) == user
 
     board = database.create_board(user.id)
     loaded_board = database.get_board(board.id)
@@ -220,14 +220,15 @@ def test_board_and_user_delete_cascade(database) -> None:
     card = database.create_card(board.columns[0].id, "Delete with board")
     database.save_ai_chat_message(user.id, "user", "Remember this")
 
-    assert database.delete_board(board.id)
+    with database._connection() as connection:
+        connection.execute("DELETE FROM boards WHERE id = ?", (board.id,))
     assert database.get_board(board.id) is None
     assert database.get_card(card.id) is None
 
     replacement = database.create_board(user.id)
-    assert database.update_user(user.id, "renamed") == type(user)(user.id, "renamed")
-    assert database.delete_user(user.id)
-    assert database.get_user(user.id) is None
+    with database._connection() as connection:
+        connection.execute("DELETE FROM users WHERE id = ?", (user.id,))
+    assert database.get_user_by_username(user.username) is None
     assert database.get_board(replacement.id) is None
     assert database.get_recent_ai_messages(user.id) == []
 

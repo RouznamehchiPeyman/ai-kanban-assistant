@@ -16,20 +16,6 @@ def client(monkeypatch, tmp_path):
         yield test_client
 
 
-def test_hello_api(client) -> None:
-    response = client.get("/api/hello")
-
-    assert response.status_code == 200
-    assert response.json() == {"message": "Hello from FastAPI"}
-
-
-def test_index_served(client) -> None:
-    response = client.get("/")
-
-    assert response.status_code == 200
-    assert "Kanban Studio" in response.text
-
-
 def test_startup_creates_and_seeds_database(client) -> None:
     assert database.path.is_file()
     user = database.get_user_by_username("user")

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   DndContext,
   DragOverlay,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
@@ -13,6 +14,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { KanbanColumn } from "@/components/KanbanColumn";
 import { KanbanCardPreview } from "@/components/KanbanCardPreview";
 import { AIChatSidebar } from "@/components/AIChatSidebar";
@@ -55,6 +57,9 @@ export const KanbanBoard = () => {
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: { distance: 6 },
+    }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
     })
   );
 
@@ -129,12 +134,16 @@ export const KanbanBoard = () => {
       return;
     }
 
+    const previousColumns = board.columns;
+    setBoard((current) =>
+      current ? { ...current, columns: nextColumns } : current
+    );
     const result = await save(() =>
       moveCardRequest(activeId, targetColumn.id, targetPosition)
     );
-    if (result.ok) {
+    if (!result.ok) {
       setBoard((current) =>
-        current ? { ...current, columns: nextColumns } : current
+        current ? { ...current, columns: previousColumns } : current
       );
     }
   };

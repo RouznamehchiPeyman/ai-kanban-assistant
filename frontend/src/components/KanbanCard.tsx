@@ -58,6 +58,7 @@ export const KanbanCard = ({
           <form
             onSubmit={handleSubmit}
             onPointerDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
             className="w-full space-y-3"
           >
             <input
@@ -115,6 +116,7 @@ export const KanbanCard = ({
                 type="button"
                 disabled={disabled}
                 onPointerDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
                 onClick={() => {
                   setTitle(card.title);
                   setDetails(card.details);
@@ -129,6 +131,7 @@ export const KanbanCard = ({
                 type="button"
                 disabled={disabled}
                 onPointerDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
                 onClick={() => onDelete(card.id)}
                 className="rounded-full border border-transparent px-2 py-1 text-xs font-semibold text-[var(--gray-text)] transition hover:border-[var(--stroke)] hover:text-[var(--navy-dark)] disabled:opacity-50"
                 aria-label={`Delete ${card.title}`}

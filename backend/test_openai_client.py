@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from openai import APIError, APITimeoutError
+from openai import APIError, APITimeoutError, omit
 
 import openai_client
 from app import app, database
@@ -55,6 +55,8 @@ def test_openai_check_uses_mocked_response_and_default_model(
     mocked_client.responses.create.assert_awaited_once_with(
         model=openai_client.DEFAULT_MODEL,
         input=openai_client.CHECK_QUESTION,
+        instructions=omit,
+        text=omit,
     )
     mocked_client.close.assert_awaited_once()
 
@@ -72,6 +74,8 @@ def test_openai_check_uses_configured_model(
     mocked_client.responses.create.assert_awaited_once_with(
         model="configured-model",
         input=openai_client.CHECK_QUESTION,
+        instructions=omit,
+        text=omit,
     )
 
 

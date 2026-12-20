@@ -168,37 +168,12 @@ class BoardDatabase:
             )
         return user
 
-    def get_user(self, user_id: str) -> User | None:
-        with self._connection() as connection:
-            row = connection.execute(
-                "SELECT id, username FROM users WHERE id = ?", (user_id,)
-            ).fetchone()
-            return self._user_from_row(row)
-
     def get_user_by_username(self, username: str) -> User | None:
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT id, username FROM users WHERE username = ?", (username,)
             ).fetchone()
             return self._user_from_row(row)
-
-    def update_user(self, user_id: str, username: str) -> User | None:
-        with self._connection() as connection:
-            result = connection.execute(
-                "UPDATE users SET username = ? WHERE id = ?",
-                (username, user_id),
-            )
-            if result.rowcount == 0:
-                return None
-            row = connection.execute(
-                "SELECT id, username FROM users WHERE id = ?", (user_id,)
-            ).fetchone()
-            return self._user_from_row(row)
-
-    def delete_user(self, user_id: str) -> bool:
-        with self._connection() as connection:
-            result = connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
-            return result.rowcount > 0
 
     def create_board(self, user_id: str) -> Board:
         board_id = str(uuid4())
@@ -231,11 +206,6 @@ class BoardDatabase:
             if row is None:
                 return None
             return self._get_board(connection, row["id"])
-
-    def delete_board(self, board_id: str) -> bool:
-        with self._connection() as connection:
-            result = connection.execute("DELETE FROM boards WHERE id = ?", (board_id,))
-            return result.rowcount > 0
 
     def rename_column(
         self,
@@ -391,23 +361,14 @@ class BoardDatabase:
                 insert_at = self._bounded_position(position, len(target_ids))
                 target_ids.insert(insert_at, card_id)
 
-                max_position = connection.execute(
-                    "SELECT COALESCE(MAX(position), 0) FROM cards "
-                    "WHERE column_id IN (?, ?)",
-                    (source_column_id, target_column_id),
-                ).fetchone()[0]
-                offset = max_position + len(source_ids) + len(target_ids) + 1
                 connection.execute(
-                    "UPDATE cards SET position = position + ? "
-                    "WHERE column_id IN (?, ?)",
-                    (offset, source_column_id, target_column_id),
+                    "UPDATE cards SET column_id = ?, position = "
+                    "(SELECT COALESCE(MAX(position), -1) + 1 FROM cards "
+                    "WHERE column_id = ?) WHERE id = ?",
+                    (target_column_id, target_column_id, card_id),
                 )
-                connection.execute(
-                    "UPDATE cards SET column_id = ?, position = ? WHERE id = ?",
-                    (target_column_id, offset + max_position + 1, card_id),
-                )
-                self._set_card_positions(connection, source_column_id, source_ids)
-                self._set_card_positions(connection, target_column_id, target_ids)
+                self._rewrite_card_order(connection, source_column_id, source_ids)
+                self._rewrite_card_order(connection, target_column_id, target_ids)
 
             row = connection.execute(
                 "SELECT id, column_id, title, details, position "
