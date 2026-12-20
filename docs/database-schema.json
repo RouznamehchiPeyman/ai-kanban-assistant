@@ -62,17 +62,36 @@
         }
       ],
       "unique_constraints": [["column_id", "position"]]
+    },
+    {
+      "name": "ai_chat_messages",
+      "columns": [
+        { "name": "id", "type": "INTEGER", "primary_key": true, "autoincrement": true, "nullable": false },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "nullable": false,
+          "references": { "table": "users", "column": "id", "on_delete": "CASCADE" }
+        },
+        { "name": "role", "type": "TEXT", "nullable": false, "check": "role IN ('user', 'assistant')" },
+        { "name": "content", "type": "TEXT", "nullable": false },
+        { "name": "created_at", "type": "TEXT", "nullable": false, "default": "CURRENT_TIMESTAMP" }
+      ],
+      "indexes": [{ "name": "idx_ai_chat_messages_user_id_id", "columns": ["user_id", "id"] }]
     }
   ],
   "relationships": [
     { "from": "boards.user_id", "to": "users.id", "cardinality": "many-to-one" },
     { "from": "columns.board_id", "to": "boards.id", "cardinality": "many-to-one" },
-    { "from": "cards.column_id", "to": "columns.id", "cardinality": "many-to-one" }
+    { "from": "cards.column_id", "to": "columns.id", "cardinality": "many-to-one" },
+    { "from": "ai_chat_messages.user_id", "to": "users.id", "cardinality": "many-to-one" }
   ],
   "rules": [
     "A user can own at most one board, enforced by the unique constraint on boards.user_id.",
     "A board is created with five columns at positions 0 through 4. The model supports renaming these columns but not adding or removing them.",
     "Cards are ordered within a column by position, starting at 0; moving or deleting a card compacts affected positions.",
-    "Deleting a user, board, or column cascades to its dependent rows."
+    "Deleting a user, board, or column cascades to its dependent rows, including a user's chat messages.",
+    "Chat messages are ordered by id. AI board changes and the matching user and assistant messages are saved in one transaction.",
+    "A new database file is seeded with the user 'user' and a demo board; an existing database is not reseeded."
   ]
 }

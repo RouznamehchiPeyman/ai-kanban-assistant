@@ -38,8 +38,8 @@ Tests:
 - [x] Verify FastAPI starts in Docker.
 - [x] Verify `/` serves the scaffold page.
 - [x] Verify the frontend can call a backend API endpoint.
-- [ ] Verify macOS/Linux scripts start and stop the container.
-- [ ] Verify the Windows script starts and stops the container.
+- [x] Verify macOS/Linux scripts start and stop the container. Tested on macOS.
+- [ ] Verify the Windows script starts and stops the container. Not tested, no Windows machine.
 
 Success criteria:
 - `docker build` succeeds.
@@ -161,7 +161,7 @@ Tests:
 - [x] Test request construction with a mocked OpenAI response.
 - [x] Test API-key-missing behavior.
 - [x] Test timeout and OpenAI API error handling.
-- [ ] Perform a live `2 + 2` connectivity check when an API key is available.
+- [x] Perform a live `2 + 2` connectivity check when an API key is available. `/api/ai/check` returned `{"answer":"4"}`.
 
 Success criteria:
 - The backend returns the model's correct simple answer in the live connectivity check.
