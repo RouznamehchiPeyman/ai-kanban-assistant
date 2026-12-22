@@ -67,6 +67,8 @@ Success criteria:
 
 ## Part 4: Dummy sign-in
 
+Superseded by Part 11: the dummy credentials were replaced by real accounts.
+
 - [x] Add a login view that is shown before the board.
 - [x] Accept only the dummy credentials `user` and `password`.
 - [x] Add a simple signed-in state without adding unnecessary authentication infrastructure.
@@ -86,6 +88,8 @@ Success criteria:
 - Logout works and the authenticated view does not remain accessible.
 
 ## Part 5: Database model
+
+The one-board-per-user rule was lifted in Part 12. The current schema is in [database.md](./database.md).
 
 - [x] Separate board persistence from the frontend demo model.
 - [x] Propose a SQLite schema for users, one board per user, fixed-order columns, and cards.
@@ -108,6 +112,8 @@ Approval gate:
 - [x] Schema approved by the user.
 
 ## Part 6: Kanban backend API
+
+The one-board rule was lifted in Part 12, and the routes moved under `/api/boards/{board_id}`.
 
 - [x] Create SQLite models or a small data access layer.
 - [x] Create the database and seed data on first startup.
@@ -213,3 +219,76 @@ Success criteria:
 - Users can conduct a complete chat with the board-aware assistant.
 - AI-applied changes are visible automatically after the response.
 - The sidebar and Kanban remain usable together.
+
+## Part 11: Real user accounts
+
+- [x] Add sign-up, sign-in, and sign-out with a session in an HttpOnly, SameSite=Strict cookie.
+- [x] Store passwords only as salted scrypt hashes and sessions only as token hashes.
+- [x] Remove the hardcoded `user` / `password` and the startup demo seed; give each new account a starter board.
+- [x] Require a session for every board and AI route and scope it to the session user.
+- [x] Migrate an existing database; the old passwordless `user` account can be claimed by signing up with that username.
+
+Tests:
+- [x] Test hashing, sign-up, sign-in errors, sign-out, session expiry, and taken usernames.
+- [x] Test that every protected route returns 401 without a session.
+- [x] Test that users cannot read or change each other's boards or chat.
+- [x] Test the sign-in and sign-up UI, session restore, and two-user isolation in Vitest and Playwright.
+
+Success criteria:
+- No plaintext password is stored, and each user reaches only their own data.
+
+## Part 12: Multiple boards per user
+
+- [x] Allow many titled boards per user, listed in creation order.
+- [x] Add routes to list, create, read, rename, and delete boards, and move column and card routes under the board.
+- [x] Refuse to delete a user's last board.
+- [x] Add a board row to the header to switch, rename, create, and delete boards.
+- [x] Migrate the single-board schema without losing columns or cards.
+
+Tests:
+- [x] Test board create, list, rename, delete, and ownership checks.
+- [x] Test the migration keeps every column and card.
+- [x] Test switching, creating, renaming, and deleting boards in Vitest and Playwright.
+
+Success criteria:
+- A user can manage several boards, and existing data survives the upgrade.
+
+## Part 13: AI chat per board
+
+- [x] Key chat history by board and delete it with the board.
+- [x] Send the AI only the selected board and that board's recent history.
+- [x] Load the selected board's history in the sidebar and ignore replies for a board the user has left.
+- [x] Migrate each user's existing chat history to their oldest board.
+
+Tests:
+- [x] Test the AI request contains only the selected board and its history.
+- [x] Test each board keeps its own history and the chat migration.
+- [x] Test per-board chat across switching and reload in Vitest and Playwright.
+
+Success criteria:
+- The AI reads and edits only the selected board.
+
+## Part 14: Safety
+
+- [x] Apply input length limits to every text field on both the backend and the frontend.
+- [x] Rate-limit AI requests to 10 per user per minute, returning 429 with `Retry-After`.
+- [x] Return readable validation, session, and AI error messages, and explain an unreachable server in the UI.
+
+Tests:
+- [x] Test the rate limiter, that rejected requests do not count, and that users have separate limits.
+- [x] Test each validation message and that frontend and backend limits match.
+- [x] Test the rate limit, ended session, and unreachable server messages in Vitest and Playwright.
+
+Success criteria:
+- Oversized input and excess AI requests are refused with a message the user can act on.
+
+## Part 15: Documentation
+
+- [x] Update README.md, CLAUDE.md, the AGENTS.md guides, docs/database.md, docs/database-schema.json, and docs/AI_CHAT_TESTING.md for accounts, multiple boards, per-board chat, and safety.
+
+Tests:
+- [x] Test that docs/database-schema.json matches the real schema.
+- [x] Test that backend/AGENTS.md lists exactly the API routes and that the guides list every source file.
+
+Success criteria:
+- The docs describe the current app, and a test fails if the schema, route, or file lists drift.

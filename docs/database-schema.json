@@ -1,12 +1,26 @@
 {
   "database": "SQLite",
-  "version": 1,
+  "version": 2,
   "tables": [
     {
       "name": "users",
       "columns": [
         { "name": "id", "type": "TEXT", "primary_key": true, "nullable": false },
-        { "name": "username", "type": "TEXT", "unique": true, "nullable": false }
+        { "name": "username", "type": "TEXT", "unique": true, "nullable": false },
+        { "name": "password_hash", "type": "TEXT", "nullable": true }
+      ]
+    },
+    {
+      "name": "sessions",
+      "columns": [
+        { "name": "token_hash", "type": "TEXT", "primary_key": true, "nullable": false },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "nullable": false,
+          "references": { "table": "users", "column": "id", "on_delete": "CASCADE" }
+        },
+        { "name": "created_at", "type": "TEXT", "nullable": false, "default": "CURRENT_TIMESTAMP" }
       ]
     },
     {
@@ -17,10 +31,12 @@
           "name": "user_id",
           "type": "TEXT",
           "nullable": false,
-          "unique": true,
           "references": { "table": "users", "column": "id", "on_delete": "CASCADE" }
-        }
-      ]
+        },
+        { "name": "title", "type": "TEXT", "nullable": false },
+        { "name": "created_at", "type": "TEXT", "nullable": false, "default": "CURRENT_TIMESTAMP" }
+      ],
+      "indexes": [{ "name": "idx_boards_user_id", "columns": ["user_id"] }]
     },
     {
       "name": "columns",
@@ -68,30 +84,34 @@
       "columns": [
         { "name": "id", "type": "INTEGER", "primary_key": true, "autoincrement": true, "nullable": false },
         {
-          "name": "user_id",
+          "name": "board_id",
           "type": "TEXT",
           "nullable": false,
-          "references": { "table": "users", "column": "id", "on_delete": "CASCADE" }
+          "references": { "table": "boards", "column": "id", "on_delete": "CASCADE" }
         },
         { "name": "role", "type": "TEXT", "nullable": false, "check": "role IN ('user', 'assistant')" },
         { "name": "content", "type": "TEXT", "nullable": false },
         { "name": "created_at", "type": "TEXT", "nullable": false, "default": "CURRENT_TIMESTAMP" }
       ],
-      "indexes": [{ "name": "idx_ai_chat_messages_user_id_id", "columns": ["user_id", "id"] }]
+      "indexes": [{ "name": "idx_ai_chat_messages_board_id_id", "columns": ["board_id", "id"] }]
     }
   ],
   "relationships": [
+    { "from": "sessions.user_id", "to": "users.id", "cardinality": "many-to-one" },
     { "from": "boards.user_id", "to": "users.id", "cardinality": "many-to-one" },
     { "from": "columns.board_id", "to": "boards.id", "cardinality": "many-to-one" },
     { "from": "cards.column_id", "to": "columns.id", "cardinality": "many-to-one" },
-    { "from": "ai_chat_messages.user_id", "to": "users.id", "cardinality": "many-to-one" }
+    { "from": "ai_chat_messages.board_id", "to": "boards.id", "cardinality": "many-to-one" }
   ],
   "rules": [
-    "A user can own at most one board, enforced by the unique constraint on boards.user_id.",
-    "A board is created with five columns at positions 0 through 4. The model supports renaming these columns but not adding or removing them.",
+    "users.password_hash holds a salted scrypt hash ('scrypt$salt$digest'), never a plaintext password. It is NULL only for an account from before sign-up existed; signing up with that username claims the account.",
+    "sessions stores the SHA-256 of each session token, never the token. A session expires 7 days after created_at; signing out deletes it.",
+    "A user can own many boards, listed in creation order (created_at, then rowid). The API refuses to delete a user's last board.",
+    "A new account gets one board titled 'My board' with example cards. Later boards start with the five default columns and no cards.",
+    "A board is created with five columns at positions 0 through 4. Columns can be renamed but not added or removed.",
     "Cards are ordered within a column by position, starting at 0; moving or deleting a card compacts affected positions.",
-    "Deleting a user, board, or column cascades to its dependent rows, including a user's chat messages.",
-    "Chat messages are ordered by id. AI board changes and the matching user and assistant messages are saved in one transaction.",
-    "A new database file is seeded with the user 'user' and a demo board; an existing database is not reseeded."
+    "Each board has its own chat history, ordered by id. AI board changes and the matching user and assistant messages are saved in one transaction.",
+    "Deleting a user, board, or column cascades to its dependent rows, including sessions and a board's chat messages.",
+    "initialize() creates missing tables without seeding data, and migrates databases from before accounts, multiple boards, and per-board chat."
   ]
 }

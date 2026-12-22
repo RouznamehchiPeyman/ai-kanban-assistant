@@ -22,7 +22,7 @@ Checked on 2026-12-22 against the code at commit `6f66e05`. Sixteen items are fi
 | H4 | Fixed | `483fe5d` | The reply length limit is removed. Backend test added. |
 | M1 | Fixed | `483fe5d` | The database layer receives `BoardOperation` objects and only checks that IDs belong to the board. |
 | M2 | Fixed | `319d7c1` | Board and chat-history routes are `def`. `chat_with_board` stays `async def` as planned, so its database calls still run on the event loop. |
-| M3 | Fixed | `319d7c1` | Limits live in `backend/limits.py` and apply after trimming. Tests added. `frontend/src/lib/limits.ts` repeats the same values and must be kept in step by hand. |
+| M3 | Fixed | `319d7c1` | Limits live in `backend/limits.py` and apply after trimming. Tests added. `frontend/src/lib/limits.ts` repeats the same values. Since `e94a9d5`, `backend/test_safety.py` fails if they differ. |
 | M4 | Open | - | Still a 15-second timeout with `max_retries=0`. No latency measurement has been recorded yet. |
 | M5 | Fixed | `319d7c1` | Non-JSON error bodies fall back to the status message. Covered in `api.test.ts`. |
 | M6 | Fixed | `319d7c1` | `_column_reference` is a plain comprehension. |

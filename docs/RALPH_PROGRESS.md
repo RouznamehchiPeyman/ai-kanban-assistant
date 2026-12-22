@@ -8,7 +8,7 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 - [x] 2. Multiple boards per user: create, rename, delete, switch boards. Migrate existing data safely.
 - [x] 3. AI chat works per board (the AI reads and edits only the selected board).
 - [x] 4. Safety: input length limits, a rate limit on the AI endpoint, clear error messages.
-- [ ] 5. Docs: update README.md, docs/PLAN.md, docs/database.md, CLAUDE.md.
+- [x] 5. Docs: update README.md, docs/PLAN.md, docs/database.md, CLAUDE.md.
 
 ## Notes
 
@@ -48,6 +48,13 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 - Clear errors: validation errors return one sentence in `detail` (for example "Title must be at most 200 characters.", "Username must be at least 3 characters.") instead of FastAPI's error list. A missing session says "Please sign in."; an expired or unknown one says "Your session has ended. Please sign in again." OpenAI and AI-output errors are worded for users. The frontend says "Could not reach the server..." when fetch fails, and uses a plain fallback when an error has no detail.
 - `docs/evals/run_evals.py` waits for `Retry-After` and retries on 429, since it sends 15 AI requests. Checked against a local backend with no OpenAI key (10 requests counted, the 11th waited 60 seconds and retried).
 - Tests: `backend/test_safety.py` (rate limiter unit tests with a fake clock, chat and check rate limiting per user, rejected requests not counted, readable validation messages, malformed JSON, frontend and backend limit parity), updated message assertions, Vitest for the rate limit message, unreachable server, and input caps, and Playwright for readable API messages, an ended session, the AI rate limit (mocked), and an aborted request.
+
+### Phase 5 (done)
+
+- Updated README.md, CLAUDE.md, AGENTS.md (root, backend, frontend), docs/PLAN.md (Parts 11-15 added; Parts 4-6 marked as superseded where they no longer hold), docs/database.md (sessions, many boards, per-board chat, a Migrations section), docs/database-schema.json (version 2), and docs/AI_CHAT_TESTING.md (now uses a throwaway account and a cookie file; its commands were run against a local backend with no OpenAI key and reached the expected 503). The code review's M3 note now points to the limits parity test.
+- Fixed the page metadata description in `frontend/src/app/layout.tsx`, which still said "single-board" after phase 2.
+- Tests: `backend/test_docs.py` (new) checks that `docs/database-schema.json` matches the schema `initialize()` creates (tables, columns, types, keys, nullability, foreign keys, unique constraints, indexes, relationships), that `backend/AGENTS.md` lists exactly the API routes the app serves, and that the backend and frontend guides name every source file. All three failed against the old docs before the update.
+- The README credit line ("Parts 1-10 implemented by ...") is the owner's own attribution and was left unchanged.
 
 ## New dependencies
 
