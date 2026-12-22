@@ -2,6 +2,40 @@
 
 Date: 2026-12-20. Scope: the whole repository at commit `3c9ec2a` (backend, frontend, Docker, scripts, tests, docs).
 
+## Status
+
+Checked on 2026-12-22 against the code at commit `6f66e05`. Sixteen items are fixed. M4 is still open.
+
+| Check | Result |
+|-------|--------|
+| Backend tests | 56 passed |
+| Frontend unit tests | 26 passed |
+| ESLint | clean |
+| TypeScript | clean |
+| Playwright | not run |
+
+| Item | Status | Fixed in | Notes |
+|------|--------|----------|-------|
+| H1 | Fixed | `483fe5d` | Columns are keyed by id and title. A unit test covers an AI column rename. |
+| H2 | Fixed | `483fe5d` | Edit loads the current card values. Covered in `KanbanCard.test.tsx` and `KanbanBoard.test.tsx`. |
+| H3 | Fixed | `483fe5d` | Empty details are accepted and the `"No details yet."` placeholder is gone. Backend test added. |
+| H4 | Fixed | `483fe5d` | The reply length limit is removed. Backend test added. |
+| M1 | Fixed | `483fe5d` | The database layer receives `BoardOperation` objects and only checks that IDs belong to the board. |
+| M2 | Fixed | `319d7c1` | Board and chat-history routes are `def`. `chat_with_board` stays `async def` as planned, so its database calls still run on the event loop. |
+| M3 | Fixed | `319d7c1` | Limits live in `backend/limits.py` and apply after trimming. Tests added. `frontend/src/lib/limits.ts` repeats the same values and must be kept in step by hand. |
+| M4 | Open | - | Still a 15-second timeout with `max_retries=0`. No latency measurement has been recorded yet. |
+| M5 | Fixed | `319d7c1` | Non-JSON error bodies fall back to the status message. Covered in `api.test.ts`. |
+| M6 | Fixed | `319d7c1` | `_column_reference` is a plain comprehension. |
+| L1 | Fixed | `6f66e05` | `createId`, `/api/hello` and four test-only database methods are removed, and `initialData` moved to `src/test/fixtures.ts`. `create_user`, `create_board` and `get_board` are kept for test setup. |
+| L2 | Fixed | `6f66e05` | One API call. Unset `instructions` and `text` are omitted. |
+| L3 | Fixed | `6f66e05` | Moves between columns use `_rewrite_card_order` for both columns. |
+| L4 | Fixed | `6f66e05` | Moves apply immediately and revert if the save fails. No test covers the revert. |
+| L5 | Fixed | `6f66e05` | `KeyboardSensor` with `sortableKeyboardCoordinates` is registered. No test covers it. |
+| L6 | Fixed | `6f66e05` | Both files are removed from git, and their folders are in `.gitignore`. |
+| L7 | Fixed | `6f66e05` | `frontend/README.md` points to `./scripts/start.sh`. |
+
+Test gaps: new tests cover props changing after a refresh, empty details, long replies and the input limits. There is still no end-to-end test for an AI column rename shown in the column input.
+
 ## Summary
 
 The codebase is small, readable, and consistent with the plan. SQL is parameterized, React escapes all rendered text, the app binds only to `127.0.0.1`, and AI board changes are applied in one transaction with ownership checks. The main problems are two confirmed frontend state bugs that show stale data after the AI changes the board, AI validation rules that reject reasonable requests, and validation logic that is duplicated across layers.
