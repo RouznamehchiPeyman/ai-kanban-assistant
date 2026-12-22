@@ -12,10 +12,17 @@ export type ChatMessage = {
 };
 
 async function request(url: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+  } catch {
+    throw new Error(
+      "Could not reach the server. Check that the app is running and try again."
+    );
+  }
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
@@ -24,7 +31,7 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
     const message =
       typeof body.detail === "string"
         ? body.detail
-        : `The request failed (${response.status}).`;
+        : `The server could not complete the request (${response.status}). Please try again.`;
     throw new Error(message);
   }
 

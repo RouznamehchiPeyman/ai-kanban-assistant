@@ -444,7 +444,10 @@ def test_invalid_structured_output_is_rejected_without_changes(
     )
 
     assert response.status_code == 502
-    assert "invalid response" in response.json()["detail"]
+    assert response.json()["detail"] == (
+        "The AI returned a response the app could not use. "
+        "No changes were applied. Please try again."
+    )
     assert first_board(user.id) == before
     assert database.get_recent_ai_messages(first_board(user.id).id) == []
 
@@ -520,7 +523,10 @@ def test_rejects_card_ids_from_another_users_board(
     )
 
     assert response.status_code == 502
-    assert "outside this user's board" in response.json()["detail"]
+    assert response.json()["detail"] == (
+        "The AI referred to a card or column that is not on this board. "
+        "No changes were applied."
+    )
     assert first_board(user.id) == before
     assert database.get_card(another_card.id) == another_card
 

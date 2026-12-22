@@ -288,6 +288,82 @@ test("keeps a separate AI chat for each board", async ({ page }) => {
   expect(chats.size).toBe(2);
 });
 
+test("shows readable messages for invalid input and an ended session", async ({
+  page,
+  context,
+}) => {
+  await signUp(page);
+  const board = await readBoard(page);
+  const cardsUrl = `/api/boards/${board.id}/columns/${board.columns[0].id}/cards`;
+
+  const tooLong = await page.request.post(cardsUrl, {
+    data: { title: "t".repeat(201), details: "" },
+  });
+  expect(tooLong.status()).toBe(422);
+  expect(await tooLong.json()).toEqual({
+    detail: "Title must be at most 200 characters.",
+  });
+  const badUsername = await page.request.post("/api/auth/signup", {
+    data: { username: "bad name!", password: PASSWORD },
+  });
+  expect(await badUsername.json()).toEqual({
+    detail: "Username can only use letters, numbers, dots, dashes, and underscores.",
+  });
+
+  await page.goto("/");
+  await expect(page.locator('[data-testid^="column-"]')).toHaveCount(5);
+  await context.addCookies([
+    { name: "kanban_session", value: "ended", url: "http://127.0.0.1:8001" },
+  ]);
+  const firstColumn = page.locator('[data-testid^="column-"]').first();
+  await firstColumn.getByRole("button", { name: /add a card/i }).click();
+  await firstColumn.getByPlaceholder("Card title").fill("After the session ended");
+  await firstColumn.getByRole("button", { name: /add card/i }).click();
+  await expect(page.getByTestId("api-error")).toHaveText(
+    "Could not save your change: Your session has ended. Please sign in again."
+  );
+  await expect(firstColumn.getByText("After the session ended")).toHaveCount(0);
+});
+
+test("shows clear messages for the AI rate limit and an unreachable server", async ({
+  page,
+}) => {
+  await page.route("**/api/boards/*/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 429,
+      contentType: "application/json",
+      headers: { "Retry-After": "45" },
+      body: JSON.stringify({
+        detail: "Too many AI requests. Please wait 45 seconds and try again.",
+      }),
+    });
+  });
+  await page.route("**/api/boards/*/columns/*/cards", (route) => route.abort());
+
+  await signUp(page);
+  await page.goto("/");
+  const chat = page.getByRole("complementary", { name: "AI chat" });
+  await chat.getByLabel("Message").fill("One more change.");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByRole("alert")).toHaveText(
+    "Could not send your message: Too many AI requests. Please wait 45 seconds and try again."
+  );
+  await expect(chat.getByLabel("Message")).toHaveValue("One more change.");
+
+  const firstColumn = page.locator('[data-testid^="column-"]').first();
+  await firstColumn.getByRole("button", { name: /add a card/i }).click();
+  await firstColumn.getByPlaceholder("Card title").fill("Offline card");
+  await firstColumn.getByRole("button", { name: /add card/i }).click();
+  await expect(page.getByTestId("api-error")).toHaveText(
+    "Could not save your change: Could not reach the server. Check that the app is running and try again."
+  );
+  await expect(firstColumn.getByText("Offline card", { exact: true })).toHaveCount(0);
+});
+
 test("adds a card to a column", async ({ page }) => {
   await signUp(page);
   await page.goto("/");

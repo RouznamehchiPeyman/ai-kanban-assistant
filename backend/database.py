@@ -682,7 +682,7 @@ class BoardDatabase:
     @staticmethod
     def _invalid_operation_id() -> InvalidBoardOperationError:
         return InvalidBoardOperationError(
-            "The AI returned an ID outside this user's board."
+            "The AI referred to a card or column that is not on this board."
         )
 
     @staticmethod

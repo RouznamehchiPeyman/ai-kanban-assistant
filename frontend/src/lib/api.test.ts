@@ -44,7 +44,9 @@ describe("api", () => {
       )
     );
 
-    await expect(fetchBoard("board-1")).rejects.toThrow("The request failed (500).");
+    await expect(fetchBoard("board-1")).rejects.toThrow(
+      "The server could not complete the request (500). Please try again."
+    );
   });
 
   it("posts credentials to the login and signup endpoints", async () => {
@@ -156,5 +158,34 @@ describe("api", () => {
       ["/api/boards/board%202/ai/chat", undefined],
       ["/api/boards/board%202/ai/chat/history", "DELETE"],
     ]);
+  });
+
+  it("explains when the server cannot be reached", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new TypeError("Failed to fetch"))
+    );
+
+    await expect(fetchBoards()).rejects.toThrow(
+      "Could not reach the server. Check that the app is running and try again."
+    );
+  });
+
+  it("passes the rate limit message through", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            detail: "Too many AI requests. Please wait 45 seconds and try again.",
+          },
+          429
+        )
+      )
+    );
+
+    await expect(sendAIChatMessage("board-1", "Hello")).rejects.toThrow(
+      "Too many AI requests. Please wait 45 seconds and try again."
+    );
   });
 });

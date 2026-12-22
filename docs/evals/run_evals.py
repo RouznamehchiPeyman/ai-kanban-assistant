@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from getpass import getpass
 from http.cookiejar import CookieJar
 import json
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -52,6 +53,11 @@ def api_request(
         with OPENER.open(request, timeout=120) as response:
             payload = response.read()
     except HTTPError as error:
+        if error.code == 429:
+            wait = int(error.headers["Retry-After"])
+            print(f"AI rate limit reached; waiting {wait} seconds.")
+            time.sleep(wait)
+            return api_request(base_url, path, method, body)
         raise RuntimeError(f"{method} {path} failed with HTTP {error.code}.") from error
     except URLError as error:
         raise RuntimeError(f"{method} {path} could not reach the app.") from error

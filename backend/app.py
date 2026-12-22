@@ -1,8 +1,11 @@
 from contextlib import asynccontextmanager
+import math
 from pathlib import Path
-from typing import Annotated, AsyncIterator
+from typing import Annotated, Any, AsyncIterator
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response, status
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -26,6 +29,8 @@ from database import (
     User,
 )
 from limits import (
+    AI_REQUEST_WINDOW_SECONDS,
+    AI_REQUESTS_PER_WINDOW,
     BOARD_TITLE_MAX_LENGTH,
     CARD_DETAILS_MAX_LENGTH,
     CARD_TITLE_MAX_LENGTH,
@@ -42,8 +47,10 @@ from openai_client import (
     OpenAITimeoutError,
     check_openai,
 )
+from rate_limit import RateLimiter
 
 database = BoardDatabase()
+ai_rate_limiter = RateLimiter(AI_REQUESTS_PER_WINDOW, AI_REQUEST_WINDOW_SECONDS)
 
 
 @asynccontextmanager
@@ -55,6 +62,42 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Project Management MVP", lifespan=lifespan)
 STATIC_DIR = Path(__file__).parent / "static"
 SESSION_COOKIE = "kanban_session"
+FIELD_LABELS = {
+    "title": "Title",
+    "details": "Details",
+    "message": "Message",
+    "username": "Username",
+    "password": "Password",
+    "columnId": "Column",
+    "position": "Position",
+}
+
+
+def _validation_message(error: dict[str, Any]) -> str:
+    label = FIELD_LABELS.get(error["loc"][-1])
+    if label is None:
+        return f"The request is not valid: {error['msg']}."
+    context = error.get("ctx", {})
+    if error["type"] == "string_too_long":
+        return f"{label} must be at most {context['max_length']} characters."
+    if error["type"] == "string_too_short":
+        if context["min_length"] == 1:
+            return f"{label} cannot be empty."
+        return f"{label} must be at least {context['min_length']} characters."
+    if error["type"] == "string_pattern_mismatch":
+        return f"{label} can only use letters, numbers, dots, dashes, and underscores."
+    if error["type"] == "missing":
+        return f"{label} is required."
+    return f"{label}: {error['msg']}."
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(
+    _: Request, exc: RequestValidationError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=422, content={"detail": _validation_message(exc.errors()[0])}
+    )
 
 
 BoardTitle = Annotated[
@@ -141,7 +184,14 @@ def current_user(
         else None
     )
     if user is None:
-        raise HTTPException(status_code=401, detail="Please sign in.")
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                "Your session has ended. Please sign in again."
+                if kanban_session
+                else "Please sign in."
+            ),
+        )
     return user
 
 
@@ -151,8 +201,23 @@ CurrentUser = Annotated[User, Depends(current_user)]
 def _user_board(user: User, board_id: str) -> Board:
     board = database.get_user_board(user.id, board_id)
     if board is None:
-        raise HTTPException(status_code=404, detail="Board not found")
+        raise HTTPException(status_code=404, detail="Board not found.")
     return board
+
+
+def _check_ai_rate_limit(user: User) -> None:
+    wait = ai_rate_limiter.check(user.id)
+    if wait:
+        seconds = math.ceil(wait)
+        unit = "second" if seconds == 1 else "seconds"
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Too many AI requests. Please wait {seconds} {unit} "
+                "and try again."
+            ),
+            headers={"Retry-After": str(seconds)},
+        )
 
 
 def _start_session(response: Response, user: User) -> dict[str, str]:
@@ -245,7 +310,7 @@ def rename_board(
     user: CurrentUser, board_id: str, request: BoardTitleRequest
 ) -> dict[str, str]:
     if not database.rename_board(user.id, board_id, request.title):
-        raise HTTPException(status_code=404, detail="Board not found")
+        raise HTTPException(status_code=404, detail="Board not found.")
     return {"id": board_id, "title": request.title}
 
 
@@ -270,7 +335,7 @@ def rename_board_column(
 ) -> dict[str, str]:
     board = _user_board(user, board_id)
     if not database.rename_column(board.id, column_id, request.title):
-        raise HTTPException(status_code=404, detail="Column not found")
+        raise HTTPException(status_code=404, detail="Column not found.")
     return {"id": column_id, "title": request.title}
 
 
@@ -283,7 +348,7 @@ def create_board_card(
 ) -> dict[str, str]:
     board = _user_board(user, board_id)
     if column_id not in {column.id for column in board.columns}:
-        raise HTTPException(status_code=404, detail="Column not found")
+        raise HTTPException(status_code=404, detail="Column not found.")
     card = database.create_card(column_id, request.title, request.details)
     return _card_json(card)
 
@@ -295,10 +360,10 @@ def update_board_card(
     board = _user_board(user, board_id)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
-        raise HTTPException(status_code=404, detail="Card not found")
+        raise HTTPException(status_code=404, detail="Card not found.")
     updated = database.update_card(card_id, request.title, request.details)
     if updated is None:
-        raise HTTPException(status_code=404, detail="Card not found")
+        raise HTTPException(status_code=404, detail="Card not found.")
     return _card_json(updated)
 
 
@@ -310,12 +375,12 @@ def move_board_card(
     column_ids = {column.id for column in board.columns}
     card = database.get_card(card_id)
     if card is None or card.column_id not in column_ids:
-        raise HTTPException(status_code=404, detail="Card not found")
+        raise HTTPException(status_code=404, detail="Card not found.")
     if request.column_id not in column_ids:
-        raise HTTPException(status_code=404, detail="Column not found")
+        raise HTTPException(status_code=404, detail="Column not found.")
     moved = database.move_card(card_id, request.column_id, request.position)
     if moved is None:
-        raise HTTPException(status_code=404, detail="Card or column not found")
+        raise HTTPException(status_code=404, detail="Card or column not found.")
     return _card_json(moved)
 
 
@@ -327,14 +392,15 @@ def delete_board_card(user: CurrentUser, board_id: str, card_id: str) -> Respons
     board = _user_board(user, board_id)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
-        raise HTTPException(status_code=404, detail="Card not found")
+        raise HTTPException(status_code=404, detail="Card not found.")
     if not database.delete_card(card_id):
-        raise HTTPException(status_code=404, detail="Card not found")
+        raise HTTPException(status_code=404, detail="Card not found.")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/api/ai/check")
-async def openai_connectivity_check(_: CurrentUser) -> dict[str, str]:
+async def openai_connectivity_check(user: CurrentUser) -> dict[str, str]:
+    _check_ai_rate_limit(user)
     try:
         answer = await check_openai()
     except MissingOpenAIAPIKeyError as error:
@@ -351,6 +417,7 @@ async def chat_with_board(
     user: CurrentUser, board_id: str, request: AIChatRequest
 ) -> dict[str, object]:
     board = _user_board(user, board_id)
+    _check_ai_rate_limit(user)
 
     history = database.get_recent_ai_messages(board.id, limit=10)
     try:
@@ -368,7 +435,10 @@ async def chat_with_board(
     except InvalidAIOutputError as error:
         raise HTTPException(
             status_code=502,
-            detail="The AI returned an invalid response; no changes were applied.",
+            detail=(
+                "The AI returned a response the app could not use. "
+                "No changes were applied. Please try again."
+            ),
         ) from error
 
     try:

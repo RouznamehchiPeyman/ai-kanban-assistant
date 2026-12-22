@@ -5,10 +5,13 @@ import { KanbanBoard } from "@/components/KanbanBoard";
 import type { BoardData } from "@/lib/kanban";
 import { initialData } from "@/test/fixtures";
 import {
+  BOARD_TITLE_MAX_LENGTH,
   CARD_DETAILS_MAX_LENGTH,
   CARD_TITLE_MAX_LENGTH,
   CHAT_MESSAGE_MAX_LENGTH,
   COLUMN_TITLE_MAX_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  USERNAME_MAX_LENGTH,
 } from "@/lib/limits";
 
 const api = vi.hoisted(() => ({
@@ -533,6 +536,50 @@ describe("KanbanBoard", () => {
       "Could not send your message: AI is unavailable"
     );
     expect(screen.getByLabelText("Message")).toHaveValue("Help me.");
+  });
+
+  it("shows the rate limit message and keeps the unsent chat message", async () => {
+    api.sendAIChatMessage.mockRejectedValueOnce(
+      new Error("Too many AI requests. Please wait 45 seconds and try again.")
+    );
+    render(<KanbanBoard />);
+    await signIn();
+    await loadBoard();
+    await loadChat();
+
+    await userEvent.type(screen.getByLabelText("Message"), "One more change.");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not send your message: Too many AI requests. Please wait 45 seconds and try again."
+    );
+    expect(screen.getByLabelText("Message")).toHaveValue("One more change.");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
+  it("caps sign-in and board title inputs at their length limits", async () => {
+    render(<KanbanBoard />);
+    const pastLimit = async (input: HTMLElement, limit: number) => {
+      await userEvent.clear(input);
+      await userEvent.click(input);
+      await userEvent.paste("x".repeat(limit + 1));
+      expect(input).toHaveValue("x".repeat(limit));
+    };
+
+    await pastLimit(await screen.findByLabelText("Username"), USERNAME_MAX_LENGTH);
+    await pastLimit(screen.getByLabelText("Password"), PASSWORD_MAX_LENGTH);
+    await userEvent.click(screen.getByRole("button", { name: "Create an account" }));
+    await pastLimit(screen.getByLabelText("Username"), USERNAME_MAX_LENGTH);
+    await pastLimit(screen.getByLabelText("Password"), PASSWORD_MAX_LENGTH);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "I already have an account" })
+    );
+    await userEvent.clear(screen.getByLabelText("Username"));
+    await userEvent.clear(screen.getByLabelText("Password"));
+    await signIn();
+    await loadBoard();
+    await pastLimit(screen.getByLabelText("Board title"), BOARD_TITLE_MAX_LENGTH);
   });
 
   it("caps board and chat inputs at their length limits", async () => {

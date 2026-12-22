@@ -81,7 +81,10 @@ def test_openai_check_reports_missing_key_without_creating_client(
     response = client.get("/api/ai/check")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "OPENAI_API_KEY is not set."}
+    assert response.json() == {
+        "detail": "The AI assistant is not set up. Add OPENAI_API_KEY to .env "
+        "and restart the app."
+    }
     client_factory.assert_not_called()
 
 
@@ -97,7 +100,9 @@ def test_openai_check_reports_timeout(
     response = client.get("/api/ai/check")
 
     assert response.status_code == 504
-    assert response.json() == {"detail": "The OpenAI request timed out."}
+    assert response.json() == {
+        "detail": "The AI assistant took too long to respond. Please try again."
+    }
     mocked_client.close.assert_awaited_once()
 
 
@@ -115,5 +120,8 @@ def test_openai_check_reports_api_errors(
     response = client.get("/api/ai/check")
 
     assert response.status_code == 502
-    assert response.json() == {"detail": "The OpenAI API request failed."}
+    assert response.json() == {
+        "detail": "The AI service could not complete the request. "
+        "Please try again later."
+    }
     mocked_client.close.assert_awaited_once()

@@ -127,7 +127,9 @@ def test_expired_session_is_rejected(client: TestClient) -> None:
     response = client.get("/api/boards")
 
     assert response.status_code == 401
-    assert response.json() == {"detail": "Please sign in."}
+    assert response.json() == {
+        "detail": "Your session has ended. Please sign in again."
+    }
 
 
 @pytest.mark.parametrize(
@@ -153,12 +155,18 @@ def test_expired_session_is_rejected(client: TestClient) -> None:
 def test_protected_routes_require_a_session(
     anonymous_client: TestClient, method: str, url: str, body: object
 ) -> None:
-    anonymous_client.cookies.set(SESSION_COOKIE, "forged-token")
-
     response = anonymous_client.request(method, url, json=body)
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Please sign in."}
+
+    anonymous_client.cookies.set(SESSION_COOKIE, "forged-token")
+    response = anonymous_client.request(method, url, json=body)
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "detail": "Your session has ended. Please sign in again."
+    }
 
 
 def test_signing_up_claims_a_legacy_passwordless_account(

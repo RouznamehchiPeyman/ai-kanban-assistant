@@ -28,7 +28,10 @@ async def create_openai_response(
 ) -> str:
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        raise MissingOpenAIAPIKeyError("OPENAI_API_KEY is not set.")
+        raise MissingOpenAIAPIKeyError(
+            "The AI assistant is not set up. Add OPENAI_API_KEY to .env and "
+            "restart the app."
+        )
 
     model = os.getenv("OPENAI_MODEL", DEFAULT_MODEL)
     client = AsyncOpenAI(
@@ -44,9 +47,13 @@ async def create_openai_response(
             text=text,
         )
     except APITimeoutError as error:
-        raise OpenAITimeoutError("The OpenAI request timed out.") from error
+        raise OpenAITimeoutError(
+            "The AI assistant took too long to respond. Please try again."
+        ) from error
     except APIError as error:
-        raise OpenAIRequestError("The OpenAI API request failed.") from error
+        raise OpenAIRequestError(
+            "The AI service could not complete the request. Please try again later."
+        ) from error
     finally:
         await client.close()
 

@@ -7,7 +7,7 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 - [x] 1. Real users: sign up, login, logout, hashed passwords (no plaintext), session or token auth. Remove the hardcoded user/password. Each user can only access their own boards and AI chat.
 - [x] 2. Multiple boards per user: create, rename, delete, switch boards. Migrate existing data safely.
 - [x] 3. AI chat works per board (the AI reads and edits only the selected board).
-- [ ] 4. Safety: input length limits, a rate limit on the AI endpoint, clear error messages.
+- [x] 4. Safety: input length limits, a rate limit on the AI endpoint, clear error messages.
 - [ ] 5. Docs: update README.md, docs/PLAN.md, docs/database.md, CLAUDE.md.
 
 ## Notes
@@ -40,6 +40,14 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 - `docs/evals/run_evals.py` now signs in (`--username`, password prompt) and runs on a temporary board that it deletes afterward with its cards and chat. Smoke-tested against a local backend with no OpenAI key (stops at the first chat call with 503, then deletes the board); not run live.
 - Tests: chat migration and per-board history in `test_database.py`, per-board AI context and history in `test_ai_chat.py`, updated auth and privacy tests, Vitest per-board history and stale-reply cases, API path tests, and a Playwright test with a separate chat per board across switching and reload.
 - `docs/AI_CHAT_TESTING.md` still shows the old routes; phase 5 updates it.
+
+### Phase 4 (done)
+
+- Input limits: every text field already had a maximum on both sides (cards, columns, boards, chat, username, password). New: a backend test reads `frontend/src/lib/limits.ts` and fails if any `*_LENGTH` value differs from `backend/limits.py`, which closes the "kept in step by hand" gap from the code review. Vitest now also covers the sign-in and board title caps.
+- Rate limit: `backend/rate_limit.py` is an in-memory sliding window per user (10 AI requests per 60 seconds, in `limits.py`), shared by `POST /api/boards/{id}/ai/chat` and `GET /api/ai/check`. It is checked after the board ownership check and body validation, so 404 and 422 do not use it up. Over the limit returns 429 with `Retry-After` and "Too many AI requests. Please wait N seconds and try again." In memory suits the single-process app; it resets on restart.
+- Clear errors: validation errors return one sentence in `detail` (for example "Title must be at most 200 characters.", "Username must be at least 3 characters.") instead of FastAPI's error list. A missing session says "Please sign in."; an expired or unknown one says "Your session has ended. Please sign in again." OpenAI and AI-output errors are worded for users. The frontend says "Could not reach the server..." when fetch fails, and uses a plain fallback when an error has no detail.
+- `docs/evals/run_evals.py` waits for `Retry-After` and retries on 429, since it sends 15 AI requests. Checked against a local backend with no OpenAI key (10 requests counted, the 11th waited 60 seconds and retried).
+- Tests: `backend/test_safety.py` (rate limiter unit tests with a fake clock, chat and check rate limiting per user, rejected requests not counted, readable validation messages, malformed JSON, frontend and backend limit parity), updated message assertions, Vitest for the rate limit message, unreachable server, and input caps, and Playwright for readable API messages, an ended session, the AI rate limit (mocked), and an aborted request.
 
 ## New dependencies
 
