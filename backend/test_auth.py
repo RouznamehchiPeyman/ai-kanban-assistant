@@ -103,7 +103,7 @@ def test_log_in_rejects_wrong_credentials_with_one_message(
     response = _log_in(anonymous_client, "alice")
     assert response.status_code == 200
     assert response.json() == {"username": "alice"}
-    assert anonymous_client.get("/api/board").status_code == 200
+    assert anonymous_client.get("/api/boards").status_code == 200
 
 
 def test_log_out_ends_the_session(client: TestClient) -> None:
@@ -115,7 +115,7 @@ def test_log_out_ends_the_session(client: TestClient) -> None:
     assert SESSION_COOKIE not in client.cookies
     assert client.get("/api/auth/me").status_code == 401
     client.cookies.set(SESSION_COOKIE, token)
-    assert client.get("/api/board").status_code == 401
+    assert client.get("/api/boards").status_code == 401
 
 
 def test_expired_session_is_rejected(client: TestClient) -> None:
@@ -124,7 +124,7 @@ def test_expired_session_is_rejected(client: TestClient) -> None:
             "UPDATE sessions SET created_at = datetime('now', '-8 days')"
         )
 
-    response = client.get("/api/board")
+    response = client.get("/api/boards")
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Please sign in."}
@@ -134,15 +134,19 @@ def test_expired_session_is_rejected(client: TestClient) -> None:
     "method, url, body",
     [
         ("GET", "/api/auth/me", None),
-        ("GET", "/api/board", None),
-        ("PATCH", "/api/board/columns/any", {"title": "Title"}),
-        ("POST", "/api/board/columns/any/cards", {"title": "Title"}),
-        ("PATCH", "/api/board/cards/any", {"title": "Title", "details": ""}),
-        ("PATCH", "/api/board/cards/any/move", {"columnId": "any"}),
-        ("DELETE", "/api/board/cards/any", None),
+        ("GET", "/api/boards", None),
+        ("POST", "/api/boards", {"title": "Title"}),
+        ("GET", "/api/boards/any", None),
+        ("PATCH", "/api/boards/any", {"title": "Title"}),
+        ("DELETE", "/api/boards/any", None),
+        ("PATCH", "/api/boards/any/columns/any", {"title": "Title"}),
+        ("POST", "/api/boards/any/columns/any/cards", {"title": "Title"}),
+        ("PATCH", "/api/boards/any/cards/any", {"title": "Title", "details": ""}),
+        ("PATCH", "/api/boards/any/cards/any/move", {"columnId": "any"}),
+        ("DELETE", "/api/boards/any/cards/any", None),
         ("GET", "/api/ai/check", None),
         ("GET", "/api/ai/chat", None),
-        ("POST", "/api/ai/chat", {"message": "Hello"}),
+        ("POST", "/api/boards/any/ai/chat", {"message": "Hello"}),
         ("DELETE", "/api/ai/chat/history", None),
     ],
 )
@@ -164,17 +168,14 @@ def test_signing_up_claims_a_legacy_passwordless_account(
         connection.execute(
             "INSERT INTO users (id, username) VALUES ('legacy-id', 'legacy')"
         )
-        database._create_starter_board(connection, "legacy-id")
+        legacy_board_id = database._insert_board(connection, "legacy-id", "Old")
     assert _log_in(anonymous_client, "legacy").status_code == 401
 
     assert _sign_up(anonymous_client, "legacy").status_code == 201
 
-    legacy_board = database.get_board_for_user("legacy-id")
-    assert legacy_board is not None
-    board = anonymous_client.get("/api/board").json()
-    assert [column["id"] for column in board["columns"]] == [
-        column.id for column in legacy_board.columns
-    ]
+    assert anonymous_client.get("/api/boards").json() == {
+        "boards": [{"id": legacy_board_id, "title": "Old"}]
+    }
 
 
 def test_ai_chat_history_is_private_to_each_user(
@@ -189,8 +190,9 @@ def test_ai_chat_history_is_private_to_each_user(
     mocked_client.close = AsyncMock()
     monkeypatch.setattr(openai_client, "AsyncOpenAI", Mock(return_value=mocked_client))
     assert _sign_up(anonymous_client, "alice").status_code == 201
+    board_id = anonymous_client.get("/api/boards").json()["boards"][0]["id"]
     assert anonymous_client.post(
-        "/api/ai/chat", json={"message": "Hello"}
+        f"/api/boards/{board_id}/ai/chat", json={"message": "Hello"}
     ).status_code == 200
 
     assert _sign_up(anonymous_client, "bob").status_code == 201

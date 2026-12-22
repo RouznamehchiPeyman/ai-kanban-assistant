@@ -4,7 +4,9 @@ import pytest
 
 from ai_chat import BoardOperation
 from database import (
+    Board,
     BoardDatabase,
+    BoardSummary,
     DEFAULT_COLUMN_TITLES,
     InvalidBoardOperationError,
     User,
@@ -28,6 +30,12 @@ def _user_with_empty_board(database: BoardDatabase, username: str = "user") -> U
             (user.id,),
         )
     return user
+
+
+def _first_board(database: BoardDatabase, user_id: str) -> Board:
+    board = database.get_board(database.list_boards(user_id)[0].id)
+    assert board is not None
+    return board
 
 
 def test_initialize_creates_no_users(database) -> None:
@@ -61,9 +69,9 @@ def test_initialize_migrates_a_legacy_database_and_keeps_its_board(
     claimed = database.create_user("user", "new-hash")
     assert claimed == User(id="legacy-user", username="user")
     assert database.get_user_with_password_hash("user") == (claimed, "new-hash")
-    board = database.get_board_for_user("legacy-user")
-    assert board is not None
-    assert board.id == "legacy-board"
+    assert database.list_boards("legacy-user") == [
+        BoardSummary(id="legacy-board", title="My board")
+    ]
     assert database.create_user("user", "other-hash") is None
 
 
@@ -73,7 +81,7 @@ def test_create_user_stores_the_hash_and_a_starter_board(database) -> None:
 
     assert database.create_user("user", "another-hash") is None
     assert database.get_user_with_password_hash("user") == (user, "stored-hash")
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     assert sum(len(column.cards) for column in board.columns) == 8
 
@@ -127,7 +135,7 @@ def test_user_board_has_fixed_ordered_columns(database) -> None:
     user = _user_with_empty_board(database)
     assert database.get_user_by_username(user.username) == user
 
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     loaded_board = database.get_board(board.id)
 
@@ -140,19 +148,114 @@ def test_user_board_has_fixed_ordered_columns(database) -> None:
     assert [column.position for column in loaded_board.columns] == list(range(5))
 
 
-def test_a_user_can_have_only_one_board(database) -> None:
-    user = _user_with_empty_board(database)
+def test_initialize_migrates_single_board_schema_without_losing_data(
+    tmp_path,
+) -> None:
+    path = tmp_path / "single-board.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT
+            );
+            CREATE TABLE boards (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE columns (
+                id TEXT PRIMARY KEY,
+                board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 4),
+                UNIQUE (board_id, position)
+            );
+            CREATE TABLE cards (
+                id TEXT PRIMARY KEY,
+                column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                position INTEGER NOT NULL CHECK (position >= 0),
+                UNIQUE (column_id, position)
+            );
+            CREATE TABLE ai_chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO users VALUES ('u1', 'alice', 'hash');
+            INSERT INTO boards VALUES ('b1', 'u1');
+            INSERT INTO columns VALUES ('c0', 'b1', 'Backlog', 0), ('c1', 'b1', 'Doing', 1),
+                ('c2', 'b1', 'Review', 2), ('c3', 'b1', 'QA', 3), ('c4', 'b1', 'Done', 4);
+            INSERT INTO cards VALUES ('k1', 'c0', 'Keep me', 'Details', 0);
+            INSERT INTO ai_chat_messages (user_id, role, content) VALUES ('u1', 'user', 'Hi');
+            """
+        )
+    connection.close()
+    database = BoardDatabase(path)
 
-    with pytest.raises(sqlite3.IntegrityError):
-        with database._connection() as connection:
-            connection.execute(
-                "INSERT INTO boards (id, user_id) VALUES ('second', ?)", (user.id,)
-            )
+    database.initialize()
+
+    assert database.list_boards("u1") == [BoardSummary(id="b1", title="My board")]
+    board = database.get_board("b1")
+    assert board is not None
+    assert [column.title for column in board.columns] == [
+        "Backlog", "Doing", "Review", "QA", "Done"
+    ]
+    assert [card.title for card in board.columns[0].cards] == ["Keep me"]
+    assert [message.content for message in database.get_ai_chat_history("u1")] == ["Hi"]
+    with database._connection() as connection:
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+    second = database.create_board("u1", "Second")
+    assert [summary.id for summary in database.list_boards("u1")] == ["b1", second.id]
+    with database._connection() as connection:
+        connection.execute("DELETE FROM users WHERE id = 'u1'")
+    assert database.get_board("b1") is None
+    assert database.get_card("k1") is None
+
+
+def test_users_create_list_rename_and_delete_their_boards(database) -> None:
+    user = _user_with_empty_board(database)
+    other = _user_with_empty_board(database, "other")
+    starter = _first_board(database, user.id)
+
+    second = database.create_board(user.id, "Second")
+    third = database.create_board(user.id, "Third")
+    card = database.create_card(second.columns[0].id, "On the second board")
+
+    assert second.title == "Second"
+    assert [column.title for column in second.columns] == list(DEFAULT_COLUMN_TITLES)
+    assert all(column.cards == [] for column in third.columns)
+    assert database.list_boards(user.id) == [
+        BoardSummary(id=starter.id, title="My board"),
+        BoardSummary(id=second.id, title="Second"),
+        BoardSummary(id=third.id, title="Third"),
+    ]
+    assert database.get_user_board(user.id, second.id) is not None
+    assert database.get_user_board(other.id, second.id) is None
+
+    assert database.rename_board(user.id, second.id, "Renamed")
+    assert not database.rename_board(other.id, second.id, "Taken")
+    assert database.list_boards(user.id)[1].title == "Renamed"
+
+    assert not database.delete_board(other.id, second.id)
+    assert database.delete_board(user.id, second.id)
+    assert database.get_board(second.id) is None
+    assert database.get_card(card.id) is None
+    assert database.delete_board(user.id, third.id)
+    assert not database.delete_board(user.id, starter.id)
+    assert database.list_boards(user.id) == [
+        BoardSummary(id=starter.id, title="My board")
+    ]
 
 
 def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     column = board.columns[1]
 
@@ -173,7 +276,7 @@ def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
 
 def test_card_create_read_update_delete_and_order(database) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     column = board.columns[0]
 
@@ -204,7 +307,7 @@ def test_card_create_read_update_delete_and_order(database) -> None:
 
 def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     column = board.columns[0]
 
@@ -218,7 +321,7 @@ def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
 
 def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     source, target = board.columns[:2]
 
@@ -268,7 +371,7 @@ def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
     database,
 ) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     source, target = board.columns[:2]
     moving = database.create_card(source.id, "Moving")
@@ -288,7 +391,7 @@ def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
 
 def test_board_and_user_delete_cascade(database) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     card = database.create_card(board.columns[0].id, "Delete with board")
     database.save_ai_chat_message(user.id, "user", "Remember this")
@@ -326,7 +429,7 @@ def test_ai_chat_history_is_per_user_and_limited_to_recent_messages(database) ->
 
 def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) -> None:
     user = _user_with_empty_board(database)
-    board = database.get_board_for_user(user.id)
+    board = _first_board(database, user.id)
     assert board is not None
     before = database.get_board(board.id)
     assert before is not None

@@ -43,7 +43,7 @@ export const SignInForm = ({ onSignIn }: SignInFormProps) => {
 
       <section className="relative w-full max-w-md rounded-[32px] border border-[var(--stroke)] bg-white/90 p-8 shadow-[var(--shadow)] backdrop-blur">
         <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[var(--gray-text)]">
-          Single Board Kanban
+          Multi-board Kanban
         </p>
         <h1 className="mt-3 font-display text-3xl font-semibold text-[var(--navy-dark)]">
           {isSignUp ? "Create your Kanban Studio account" : "Sign in to Kanban Studio"}

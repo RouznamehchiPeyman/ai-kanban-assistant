@@ -7,3 +7,4 @@ export const USERNAME_MAX_LENGTH = 50;
 export const USERNAME_PATTERN = "[A-Za-z0-9_.\\-]+";
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
+export const BOARD_TITLE_MAX_LENGTH = 50;

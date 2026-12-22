@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 
 type TestBoard = {
+  id: string;
+  title: string;
   columns: Array<{ id: string; title: string; cardIds: string[] }>;
   cards: Record<string, { id: string; title: string; details: string }>;
 };
@@ -21,14 +23,23 @@ const signUp = async (page: Page) => {
 };
 
 const readBoard = async (page: Page) => {
-  const response = await page.request.get("/api/board");
+  const list = await page.request.get("/api/boards");
+  expect(list.ok()).toBe(true);
+  const { boards } = (await list.json()) as { boards: Array<{ id: string }> };
+  const response = await page.request.get(`/api/boards/${boards[0].id}`);
   expect(response.ok()).toBe(true);
   return (await response.json()) as TestBoard;
 };
 
-const clearColumn = async (page: Page, column: TestBoard["columns"][number]) => {
+const clearColumn = async (
+  page: Page,
+  board: TestBoard,
+  column: TestBoard["columns"][number]
+) => {
   for (const cardId of column.cardIds) {
-    const response = await page.request.delete(`/api/board/cards/${cardId}`);
+    const response = await page.request.delete(
+      `/api/boards/${board.id}/cards/${cardId}`
+    );
     expect(response.status()).toBe(204);
   }
 };
@@ -50,7 +61,7 @@ test("signs up, stays signed in after reload, signs out, and signs back in", asy
     page.getByRole("heading", { name: "Sign in to Kanban Studio" })
   ).toBeVisible();
   await expect(page.locator('[data-testid^="column-"]')).toHaveCount(0);
-  expect((await page.request.get("/api/board")).status()).toBe(401);
+  expect((await page.request.get("/api/boards")).status()).toBe(401);
 
   await page.getByRole("button", { name: "Create an account" }).click();
   await page.getByLabel("Username").fill(username);
@@ -67,7 +78,7 @@ test("signs up, stays signed in after reload, signs out, and signs back in", asy
     page.getByRole("heading", { name: "Sign in to Kanban Studio" })
   ).toBeVisible();
   await expect(page.locator('[data-testid^="column-"]')).toHaveCount(0);
-  expect((await page.request.get("/api/board")).status()).toBe(401);
+  expect((await page.request.get("/api/boards")).status()).toBe(401);
   await page.reload();
   await expect(
     page.getByRole("heading", { name: "Sign in to Kanban Studio" })
@@ -111,7 +122,7 @@ test("keeps each user's board and chat private", async ({ browser }) => {
 
     const aliceBoard = await readBoard(alice);
     const created = await alice.request.post(
-      `/api/board/columns/${aliceBoard.columns[0].id}/cards`,
+      `/api/boards/${aliceBoard.id}/columns/${aliceBoard.columns[0].id}/cards`,
       { data: { title: "Alice private card", details: "" } }
     );
     expect(created.status()).toBe(201);
@@ -124,18 +135,29 @@ test("keeps each user's board and chat private", async ({ browser }) => {
     expect(bobBoard.cards[aliceCard.id]).toBeUndefined();
     expect(
       (
-        await bob.request.patch(`/api/board/cards/${aliceCard.id}`, {
-          data: { title: "Taken over", details: "" },
-        })
+        await bob.request.patch(
+          `/api/boards/${bobBoard.id}/cards/${aliceCard.id}`,
+          { data: { title: "Taken over", details: "" } }
+        )
       ).status()
     ).toBe(404);
     expect(
-      (await bob.request.delete(`/api/board/cards/${aliceCard.id}`)).status()
+      (
+        await bob.request.delete(
+          `/api/boards/${bobBoard.id}/cards/${aliceCard.id}`
+        )
+      ).status()
+    ).toBe(404);
+    expect((await bob.request.get(`/api/boards/${aliceBoard.id}`)).status()).toBe(
+      404
+    );
+    expect(
+      (await bob.request.delete(`/api/boards/${aliceBoard.id}`)).status()
     ).toBe(404);
     expect(
       (
         await bob.request.patch(
-          `/api/board/columns/${aliceBoard.columns[0].id}`,
+          `/api/boards/${aliceBoard.id}/columns/${aliceBoard.columns[0].id}`,
           { data: { title: "Taken over" } }
         )
       ).status()
@@ -150,6 +172,54 @@ test("keeps each user's board and chat private", async ({ browser }) => {
     await aliceContext.close();
     await bobContext.close();
   }
+});
+
+test("creates, renames, switches, and deletes boards", async ({ page }) => {
+  await signUp(page);
+  await page.goto("/");
+  const boardSelect = page.getByLabel("Board", { exact: true });
+  const boardTitle = page.getByLabel("Board title");
+  const deleteButton = page.getByRole("button", { name: "Delete board" });
+  await expect(boardTitle).toHaveValue("My board");
+  await expect(deleteButton).toBeDisabled();
+
+  await page.getByRole("button", { name: "New board" }).click();
+  await expect(boardTitle).toHaveValue("Untitled board");
+  await expect(page.locator('[data-testid^="card-"]')).toHaveCount(0);
+  await boardTitle.fill("Launch plan");
+  await boardTitle.press("Enter");
+  await expect(boardSelect.locator("option")).toHaveText([
+    "My board",
+    "Launch plan",
+  ]);
+  await expect(deleteButton).toBeEnabled();
+
+  const firstColumn = page.locator('[data-testid^="column-"]').first();
+  await firstColumn.getByRole("button", { name: /add a card/i }).click();
+  await firstColumn.getByPlaceholder("Card title").fill("Launch task");
+  await firstColumn.getByRole("button", { name: /add card/i }).click();
+  await expect(firstColumn.getByText("Launch task", { exact: true })).toBeVisible();
+
+  await boardSelect.selectOption({ label: "My board" });
+  await expect(boardTitle).toHaveValue("My board");
+  await expect(page.getByText("Align roadmap themes")).toBeVisible();
+  await expect(page.getByText("Launch task", { exact: true })).toHaveCount(0);
+
+  await page.reload();
+  await expect(boardSelect.locator("option")).toHaveText([
+    "My board",
+    "Launch plan",
+  ]);
+  await boardSelect.selectOption({ label: "Launch plan" });
+  await expect(page.getByText("Launch task", { exact: true })).toBeVisible();
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await deleteButton.click();
+  await expect(boardTitle).toHaveValue("My board");
+  await expect(boardSelect.locator("option")).toHaveText(["My board"]);
+  await expect(deleteButton).toBeDisabled();
+  const response = await page.request.get("/api/boards");
+  expect(((await response.json()) as { boards: unknown[] }).boards).toHaveLength(1);
 });
 
 test("adds a card to a column", async ({ page }) => {
@@ -176,7 +246,7 @@ test("creates a card in an empty column and persists it after refresh", async ({
   await signUp(page);
   const board = await readBoard(page);
   const targetColumn = board.columns[4];
-  await clearColumn(page, targetColumn);
+  await clearColumn(page, board, targetColumn);
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
@@ -203,7 +273,7 @@ test("drags a card into an adjacent empty column and persists after refresh", as
   const sourceColumn = board.columns[2];
   const targetColumn = board.columns[1];
   const cardId = sourceColumn.cardIds[0];
-  await clearColumn(page, targetColumn);
+  await clearColumn(page, board, targetColumn);
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
@@ -245,16 +315,11 @@ test("AI moves a card into an empty column and it persists after refresh", async
   const sourceColumn = board.columns[2];
   const targetColumn = board.columns[4];
   const cardId = sourceColumn.cardIds[0];
-  await clearColumn(page, targetColumn);
+  await clearColumn(page, board, targetColumn);
 
-  await page.route("**/api/ai/chat", async (route) => {
-    if (route.request().method() === "GET") {
-      await route.continue();
-      return;
-    }
-
+  await page.route("**/api/boards/*/ai/chat", async (route) => {
     const moved = await page.request.patch(
-      `/api/board/cards/${cardId}/move`,
+      `/api/boards/${board.id}/cards/${cardId}/move`,
       { data: { columnId: targetColumn.id, position: 0 } }
     );
     expect(moved.ok()).toBe(true);
@@ -491,29 +556,24 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
 
-  type TestBoard = {
-    columns: Array<{ id: string; title: string; cardIds: string[] }>;
-    cards: Record<string, { id: string; title: string; details: string }>;
-  };
   let boardReads = 0;
   let refreshedBoard: TestBoard | null = null;
   let submittedPayload: unknown;
 
   await page.route("**/api/ai/chat", async (route) => {
-    if (route.request().method() === "GET") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          messages: Array.from({ length: 30 }, (_, index) => ({
-            role: index % 2 === 0 ? "user" : "assistant",
-            content: `History item ${index}`,
-          })),
-        }),
-      });
-      return;
-    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        messages: Array.from({ length: 30 }, (_, index) => ({
+          role: index % 2 === 0 ? "user" : "assistant",
+          content: `History item ${index}`,
+        })),
+      }),
+    });
+  });
 
+  await page.route("**/api/boards/*/ai/chat", async (route) => {
     submittedPayload = route.request().postDataJSON();
     await route.fulfill({
       status: 200,
@@ -522,7 +582,7 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
     });
   });
 
-  await page.route("**/api/board", async (route) => {
+  await page.route("**/api/boards/*", async (route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
       return;
@@ -608,7 +668,7 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
     .getByRole("button", { name: "Sign out" })
     .boundingBox();
   const focusBox = await page
-    .getByText("One board. Five columns. Zero clutter.", { exact: true })
+    .getByText("Many boards. Five columns. Zero clutter.", { exact: true })
     .boundingBox();
   if (!signOutBox || !focusBox) {
     throw new Error("Unable to resolve header control bounds.");
@@ -639,7 +699,8 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
   }));
   expect(scrollSizes.scrollWidth).toBeLessThanOrEqual(scrollSizes.clientWidth + 1);
 
-  await page.evaluate(() => window.scrollTo(0, 300));
+  const stickyScroll = Math.round(chatBoxAtTop.y) - 24 + 100;
+  await page.evaluate((y) => window.scrollTo(0, y), stickyScroll);
   const stickyChatBox = await chat.boundingBox();
   if (!stickyChatBox) {
     throw new Error("Unable to resolve sticky chat bounds.");
@@ -694,15 +755,14 @@ test("clears chat history and keeps it empty after reload", async ({ page }) => 
   let clearRequests = 0;
 
   await page.route("**/api/ai/chat", async (route) => {
-    if (route.request().method() === "GET") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ messages }),
-      });
-      return;
-    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ messages }),
+    });
+  });
 
+  await page.route("**/api/boards/*/ai/chat", async (route) => {
     const { message } = route.request().postDataJSON() as { message: string };
     messages = [
       ...messages,

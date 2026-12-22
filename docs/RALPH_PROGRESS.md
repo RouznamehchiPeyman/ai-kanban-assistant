@@ -5,7 +5,7 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 ## Checklist
 
 - [x] 1. Real users: sign up, login, logout, hashed passwords (no plaintext), session or token auth. Remove the hardcoded user/password. Each user can only access their own boards and AI chat.
-- [ ] 2. Multiple boards per user: create, rename, delete, switch boards. Migrate existing data safely.
+- [x] 2. Multiple boards per user: create, rename, delete, switch boards. Migrate existing data safely.
 - [ ] 3. AI chat works per board (the AI reads and edits only the selected board).
 - [ ] 4. Safety: input length limits, a rate limit on the AI endpoint, clear error messages.
 - [ ] 5. Docs: update README.md, docs/PLAN.md, docs/database.md, CLAUDE.md.
@@ -21,6 +21,15 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 - Migration: `initialize()` adds `users.password_hash` to an existing database. A legacy account with no password (the old `user`) can be claimed by signing up with that username, which keeps its board and chat.
 - Tests: `backend/test_auth.py` (new), updated backend tests with a shared `conftest.py`, new Vitest cases for sign-in, sign-up, session restore and sign-out, and Playwright tests for the UI auth flow, taken usernames, and two-user isolation. Each Playwright test signs up its own user.
 - Docs (README, AGENTS.md files, docs/) still describe the old sign-in; phase 5 updates them.
+
+### Phase 2 (done)
+
+- `boards` has a `title` and `created_at` and no longer has `UNIQUE (user_id)`. Boards list in creation order. A new account gets one starter board, "My board", with the example cards; boards created later have the five default columns and no cards.
+- Migration: an existing single-board database is rebuilt with SQLite's documented table rebuild, with foreign keys off; with them on, dropping the old table would cascade-delete every column and card (a test proves this fails without the pragma). Existing boards get the title "My board". Checked on a scratch copy of the real dev database: same row counts, no foreign key violations.
+- API: `GET/POST /api/boards`, `GET/PATCH/DELETE /api/boards/{id}`, and all column and card routes under `/api/boards/{id}/...`. Every route checks that the board belongs to the session user (404 otherwise). Deleting the only board returns 409.
+- The chat POST moved to `/api/boards/{id}/ai/chat`, so the AI already reads and edits only the selected board. Chat history is still per user; phase 3 makes it per board.
+- UI: a board row in the header (select, title input, New board, Delete board with a confirm). Copy that said "single board" now says "multi-board". The selected board is not remembered across reloads; the first board opens.
+- Tests: `backend/test_boards.py` (new), migration and board tests in `test_database.py`, selected-board chat tests in `test_ai_chat.py`, Vitest board switching, create, rename, failed rename, and delete, API client board tests, and a Playwright board create, rename, switch, reload, and delete test.
 
 ## New dependencies
 

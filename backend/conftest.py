@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import app, database
+from database import Board
 
 PASSWORD = "correct horse battery"
 
@@ -22,3 +23,15 @@ def client(anonymous_client: TestClient) -> TestClient:
     )
     assert response.status_code == 201
     return anonymous_client
+
+
+@pytest.fixture
+def board_url(client: TestClient) -> str:
+    boards = client.get("/api/boards").json()["boards"]
+    return f"/api/boards/{boards[0]['id']}"
+
+
+def first_board(user_id: str) -> Board:
+    board = database.get_board(database.list_boards(user_id)[0].id)
+    assert board is not None
+    return board

@@ -10,7 +10,12 @@ export type Column = {
   cardIds: string[];
 };
 
-export type BoardData = {
+export type BoardSummary = {
+  id: string;
+  title: string;
+};
+
+export type BoardData = BoardSummary & {
   columns: Column[];
   cards: Record<string, Card>;
 };

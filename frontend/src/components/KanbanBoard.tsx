@@ -18,18 +18,27 @@ import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { KanbanColumn } from "@/components/KanbanColumn";
 import { KanbanCardPreview } from "@/components/KanbanCardPreview";
 import { AIChatSidebar } from "@/components/AIChatSidebar";
+import { BoardSwitcher } from "@/components/BoardSwitcher";
 import { SignInForm } from "@/components/SignInForm";
 import {
+  createBoard as createBoardRequest,
   createCard as createCardRequest,
+  deleteBoard as deleteBoardRequest,
   deleteCard as deleteCardRequest,
   editCard as editCardRequest,
   fetchBoard,
+  fetchBoards,
   fetchCurrentUser,
   moveCard as moveCardRequest,
+  renameBoard as renameBoardRequest,
   renameColumn as renameColumnRequest,
   signOut,
 } from "@/lib/api";
-import { moveCard as reorderCard, type BoardData } from "@/lib/kanban";
+import {
+  moveCard as reorderCard,
+  type BoardData,
+  type BoardSummary,
+} from "@/lib/kanban";
 
 type SaveResult<T> = { ok: true; value: T } | { ok: false };
 
@@ -49,6 +58,7 @@ const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : "An unexpected error occurred.";
 
 export const KanbanBoard = () => {
+  const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [board, setBoard] = useState<BoardData | null>(null);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [username, setUsername] = useState<string | null>(null);
@@ -66,15 +76,29 @@ export const KanbanBoard = () => {
     })
   );
 
-  const loadBoard = useCallback(async () => {
+  const loadBoard = useCallback(async (boardId: string) => {
     setIsLoading(true);
     setError(null);
     try {
-      setBoard(await fetchBoard());
+      setBoard(await fetchBoard(boardId));
       return true;
     } catch (reason) {
       setError(`Could not load your board: ${errorMessage(reason)}`);
       return false;
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const loadBoards = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const summaries = await fetchBoards();
+      setBoards(summaries);
+      setBoard(await fetchBoard(summaries[0].id));
+    } catch (reason) {
+      setError(`Could not load your board: ${errorMessage(reason)}`);
     } finally {
       setIsLoading(false);
     }
@@ -89,9 +113,9 @@ export const KanbanBoard = () => {
   const isSignedIn = username !== null;
   useEffect(() => {
     if (isSignedIn) {
-      void loadBoard();
+      void loadBoards();
     }
-  }, [isSignedIn, loadBoard]);
+  }, [isSignedIn, loadBoards]);
 
   const save = async <T,>(
     operation: () => Promise<T>
@@ -149,7 +173,7 @@ export const KanbanBoard = () => {
       current ? { ...current, columns: nextColumns } : current
     );
     const result = await save(() =>
-      moveCardRequest(activeId, targetColumn.id, targetPosition)
+      moveCardRequest(board.id, activeId, targetColumn.id, targetPosition)
     );
     if (!result.ok) {
       setBoard((current) =>
@@ -162,7 +186,9 @@ export const KanbanBoard = () => {
     if (!board) {
       return false;
     }
-    const result = await save(() => renameColumnRequest(columnId, title));
+    const result = await save(() =>
+      renameColumnRequest(board.id, columnId, title)
+    );
     if (!result.ok) {
       return false;
     }
@@ -188,7 +214,7 @@ export const KanbanBoard = () => {
       return false;
     }
     const result = await save(() =>
-      createCardRequest(columnId, title, details)
+      createCardRequest(board.id, columnId, title, details)
     );
     if (!result.ok) {
       return false;
@@ -218,7 +244,9 @@ export const KanbanBoard = () => {
     if (!board) {
       return false;
     }
-    const result = await save(() => editCardRequest(cardId, title, details));
+    const result = await save(() =>
+      editCardRequest(board.id, cardId, title, details)
+    );
     if (!result.ok) {
       return false;
     }
@@ -235,7 +263,7 @@ export const KanbanBoard = () => {
     if (!board) {
       return;
     }
-    const result = await save(() => deleteCardRequest(cardId));
+    const result = await save(() => deleteCardRequest(board.id, cardId));
     if (!result.ok) {
       return;
     }
@@ -259,6 +287,49 @@ export const KanbanBoard = () => {
     );
   };
 
+  const handleCreateBoard = async () => {
+    const result = await save(() => createBoardRequest("Untitled board"));
+    if (result.ok) {
+      setBoards((current) => [...current, result.value]);
+      await loadBoard(result.value.id);
+    }
+  };
+
+  const handleRenameBoard = async (title: string) => {
+    if (!board) {
+      return false;
+    }
+    const boardId = board.id;
+    const result = await save(() => renameBoardRequest(boardId, title));
+    if (!result.ok) {
+      return false;
+    }
+    setBoards((current) =>
+      current.map((item) => (item.id === boardId ? { ...item, title } : item))
+    );
+    setBoard((current) =>
+      current?.id === boardId ? { ...current, title } : current
+    );
+    return true;
+  };
+
+  const handleDeleteBoard = async () => {
+    if (
+      !board ||
+      !window.confirm(`Delete the board "${board.title}" and all of its cards?`)
+    ) {
+      return;
+    }
+    const boardId = board.id;
+    const result = await save(() => deleteBoardRequest(boardId));
+    if (!result.ok) {
+      return;
+    }
+    const remaining = boards.filter((item) => item.id !== boardId);
+    setBoards(remaining);
+    await loadBoard(remaining[0].id);
+  };
+
   const handleSignIn = (signedInUsername: string) => {
     setIsLoading(true);
     setUsername(signedInUsername);
@@ -273,6 +344,7 @@ export const KanbanBoard = () => {
       return;
     }
     setBoard(null);
+    setBoards([]);
     setUsername(null);
   };
 
@@ -302,7 +374,7 @@ export const KanbanBoard = () => {
               </p>
               <button
                 type="button"
-                onClick={() => void loadBoard()}
+                onClick={() => void loadBoards()}
                 className="mt-5 rounded-full bg-[var(--secondary-purple)] px-5 py-3 text-sm font-semibold text-white"
               >
                 Try again
@@ -334,7 +406,7 @@ export const KanbanBoard = () => {
           <div className="flex flex-wrap items-start justify-between gap-6">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gray-text)]">
-                Single Board Kanban
+                Multi-board Kanban
               </p>
               <h1 className="mt-3 font-display text-4xl font-semibold text-[var(--navy-dark)]">
                 Kanban Studio
@@ -367,11 +439,21 @@ export const KanbanBoard = () => {
                   Focus
                 </p>
                 <p className="mt-2 text-lg font-semibold text-[var(--primary-blue)]">
-                  One board. Five columns. Zero clutter.
+                  Many boards. Five columns. Zero clutter.
                 </p>
               </div>
             </div>
           </div>
+          <BoardSwitcher
+            key={`${board.id}:${board.title}`}
+            boards={boards}
+            currentBoard={board}
+            onSelect={(boardId) => void loadBoard(boardId)}
+            onCreate={() => void handleCreateBoard()}
+            onRename={handleRenameBoard}
+            onDelete={() => void handleDeleteBoard()}
+            disabled={isBusy}
+          />
           <div className="flex flex-wrap items-center gap-4">
             {board.columns.map((column) => (
               <div
@@ -436,7 +518,10 @@ export const KanbanBoard = () => {
               </DragOverlay>
             </DndContext>
           </div>
-          <AIChatSidebar onBoardUpdate={loadBoard} />
+          <AIChatSidebar
+            boardId={board.id}
+            onBoardUpdate={() => loadBoard(board.id)}
+          />
         </div>
       </main>
     </div>

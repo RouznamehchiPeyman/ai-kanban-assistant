@@ -1,5 +1,5 @@
 import { beforeEach, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KanbanBoard } from "@/components/KanbanBoard";
 import type { BoardData } from "@/lib/kanban";
@@ -16,6 +16,10 @@ const api = vi.hoisted(() => ({
   signIn: vi.fn(),
   signUp: vi.fn(),
   signOut: vi.fn(),
+  fetchBoards: vi.fn(),
+  createBoard: vi.fn(),
+  renameBoard: vi.fn(),
+  deleteBoard: vi.fn(),
   fetchBoard: vi.fn(),
   fetchAIChatHistory: vi.fn(),
   clearAIChatHistory: vi.fn(),
@@ -53,20 +57,27 @@ describe("KanbanBoard", () => {
     api.signIn.mockImplementation(async (username: string) => username);
     api.signUp.mockImplementation(async (username: string) => username);
     api.signOut.mockResolvedValue(undefined);
+    api.fetchBoards.mockResolvedValue([{ id: "board-1", title: "My board" }]);
+    api.createBoard.mockImplementation(async (title: string) => ({
+      id: "board-new",
+      title,
+    }));
+    api.renameBoard.mockResolvedValue(undefined);
+    api.deleteBoard.mockResolvedValue(undefined);
     api.fetchBoard.mockResolvedValue(structuredClone(initialData));
     api.fetchAIChatHistory.mockResolvedValue([]);
     api.clearAIChatHistory.mockResolvedValue(undefined);
     api.sendAIChatMessage.mockResolvedValue({ message: "I can help with that." });
     api.renameColumn.mockResolvedValue(undefined);
     api.createCard.mockImplementation(
-      async (_columnId: string, title: string, details: string) => ({
+      async (_boardId: string, _columnId: string, title: string, details: string) => ({
         id: "created-card",
         title,
         details,
       })
     );
     api.editCard.mockImplementation(
-      async (cardId: string, title: string, details: string) => ({
+      async (_boardId: string, cardId: string, title: string, details: string) => ({
         id: cardId,
         title,
         details,
@@ -193,7 +204,7 @@ describe("KanbanBoard", () => {
     api.fetchAIChatHistory.mockImplementation(async () =>
       structuredClone(savedMessages)
     );
-    api.sendAIChatMessage.mockImplementation(async (message: string) => {
+    api.sendAIChatMessage.mockImplementation(async (_boardId: string, message: string) => {
       savedMessages = [
         ...savedMessages,
         { role: "user", content: message },
@@ -323,6 +334,7 @@ describe("KanbanBoard", () => {
       await within(getFirstColumn()).findByDisplayValue("New Name")
     ).toBeInTheDocument();
     expect(api.renameColumn).toHaveBeenCalledWith(
+      "board-1",
       initialData.columns[0].id,
       "New Name"
     );
@@ -347,6 +359,7 @@ describe("KanbanBoard", () => {
 
     expect(await within(column).findByText("New card")).toBeInTheDocument();
     expect(api.createCard).toHaveBeenCalledWith(
+      "board-1",
       initialData.columns[0].id,
       "New card",
       "Notes"
@@ -356,7 +369,7 @@ describe("KanbanBoard", () => {
       within(column).getByRole("button", { name: "Delete New card" })
     );
     expect(within(column).queryByText("New card")).not.toBeInTheDocument();
-    expect(api.deleteCard).toHaveBeenCalledWith("created-card");
+    expect(api.deleteCard).toHaveBeenCalledWith("board-1", "created-card");
   });
 
   it("edits a card through the API", async () => {
@@ -385,6 +398,7 @@ describe("KanbanBoard", () => {
 
     expect(await within(card).findByText("Updated roadmap")).toBeInTheDocument();
     expect(api.editCard).toHaveBeenCalledWith(
+      "board-1",
       initialData.columns[0].cardIds[0],
       "Updated roadmap",
       "Updated details"
@@ -457,6 +471,7 @@ describe("KanbanBoard", () => {
     expect(await screen.findByText("Thinking...")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear chat" })).toBeDisabled();
     expect(api.sendAIChatMessage).toHaveBeenCalledWith(
+      "board-1",
       "Create two planning cards."
     );
     resolveChat({ message: "I created both cards." });
@@ -594,5 +609,150 @@ describe("KanbanBoard", () => {
 
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     expect(api.sendAIChatMessage).not.toHaveBeenCalled();
+  });
+
+  describe("multiple boards", () => {
+    const secondBoard = {
+      ...structuredClone(initialData),
+      id: "board-2",
+      title: "Launch",
+      columns: initialData.columns.map((column) => ({
+        ...column,
+        id: `launch-${column.id}`,
+        title: `Launch ${column.title}`,
+        cardIds: [],
+      })),
+      cards: {},
+    };
+
+    beforeEach(() => {
+      api.fetchBoards.mockResolvedValue([
+        { id: "board-1", title: "My board" },
+        { id: "board-2", title: "Launch" },
+      ]);
+      api.fetchBoard.mockImplementation(async (boardId: string) =>
+        structuredClone(boardId === "board-2" ? secondBoard : initialData)
+      );
+    });
+
+    it("opens the first board and switches to another board", async () => {
+      render(<KanbanBoard />);
+      await signIn();
+      await loadBoard();
+      expect(api.fetchBoard).toHaveBeenCalledWith("board-1");
+      expect(screen.getByLabelText("Board")).toHaveValue("board-1");
+
+      await userEvent.selectOptions(screen.getByLabelText("Board"), "board-2");
+
+      expect(await screen.findByDisplayValue("Launch Backlog")).toBeInTheDocument();
+      expect(screen.getByLabelText("Board")).toHaveValue("board-2");
+      expect(screen.getByLabelText("Board title")).toHaveValue("Launch");
+      expect(screen.queryByText("Align roadmap themes")).not.toBeInTheDocument();
+
+      const column = getFirstColumn();
+      await userEvent.click(
+        within(column).getByRole("button", { name: /add a card/i })
+      );
+      await userEvent.type(
+        within(column).getByPlaceholderText("Card title"),
+        "Launch task"
+      );
+      await userEvent.click(
+        within(column).getByRole("button", { name: /add card/i })
+      );
+      expect(await within(column).findByText("Launch task")).toBeInTheDocument();
+      expect(api.createCard).toHaveBeenCalledWith(
+        "board-2",
+        "launch-col-backlog",
+        "Launch task",
+        ""
+      );
+
+      await loadChat();
+      await userEvent.type(screen.getByLabelText("Message"), "Help.");
+      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      await screen.findByText("I can help with that.");
+      expect(api.sendAIChatMessage).toHaveBeenCalledWith("board-2", "Help.");
+      expect(api.fetchBoard).toHaveBeenLastCalledWith("board-2");
+    });
+
+    it("creates a board and opens it", async () => {
+      api.fetchBoard.mockImplementation(async (boardId: string) =>
+        structuredClone(
+          boardId === "board-new"
+            ? { ...secondBoard, id: "board-new", title: "Untitled board" }
+            : initialData
+        )
+      );
+      render(<KanbanBoard />);
+      await signIn();
+      await loadBoard();
+
+      await userEvent.click(screen.getByRole("button", { name: "New board" }));
+
+      expect(api.createBoard).toHaveBeenCalledWith("Untitled board");
+      await waitFor(() =>
+        expect(screen.getByLabelText("Board")).toHaveValue("board-new")
+      );
+      expect(screen.getByLabelText("Board title")).toHaveValue("Untitled board");
+      expect(
+        screen.getByRole("option", { name: "Untitled board" })
+      ).toBeInTheDocument();
+    });
+
+    it("renames the current board", async () => {
+      render(<KanbanBoard />);
+      await signIn();
+      await loadBoard();
+
+      const title = screen.getByLabelText("Board title");
+      await userEvent.clear(title);
+      await userEvent.type(title, "Roadmap{Enter}");
+
+      expect(api.renameBoard).toHaveBeenCalledWith("board-1", "Roadmap");
+      expect(
+        await screen.findByRole("option", { name: "Roadmap" })
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText("Board title")).toHaveValue("Roadmap");
+    });
+
+    it("keeps the old board title when a rename fails", async () => {
+      api.renameBoard.mockRejectedValueOnce(new Error("API unavailable"));
+      render(<KanbanBoard />);
+      await signIn();
+      await loadBoard();
+
+      const title = screen.getByLabelText("Board title");
+      await userEvent.clear(title);
+      await userEvent.type(title, "Roadmap{Enter}");
+
+      expect(await screen.findByTestId("api-error")).toHaveTextContent(
+        "Could not save your change: API unavailable"
+      );
+      expect(screen.getByLabelText("Board title")).toHaveValue("My board");
+      expect(screen.getByRole("option", { name: "My board" })).toBeInTheDocument();
+    });
+
+    it("confirms before deleting a board and opens the remaining one", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      render(<KanbanBoard />);
+      await signIn();
+      await loadBoard();
+
+      await userEvent.click(screen.getByRole("button", { name: "Delete board" }));
+      expect(confirm).toHaveBeenCalledWith(
+        'Delete the board "My board" and all of its cards?'
+      );
+      expect(api.deleteBoard).not.toHaveBeenCalled();
+
+      confirm.mockReturnValue(true);
+      await userEvent.click(screen.getByRole("button", { name: "Delete board" }));
+
+      expect(api.deleteBoard).toHaveBeenCalledWith("board-1");
+      expect(await screen.findByDisplayValue("Launch Backlog")).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: "My board" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Delete board" })).toBeDisabled();
+      confirm.mockRestore();
+    });
   });
 });

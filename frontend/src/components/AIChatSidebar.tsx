@@ -10,13 +10,17 @@ import {
 import { CHAT_MESSAGE_MAX_LENGTH } from "@/lib/limits";
 
 type AIChatSidebarProps = {
+  boardId: string;
   onBoardUpdate: () => Promise<boolean>;
 };
 
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : "An unexpected error occurred.";
 
-export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
+export const AIChatSidebar = ({
+  boardId,
+  onBoardUpdate,
+}: AIChatSidebarProps) => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
@@ -58,7 +62,7 @@ export const AIChatSidebar = ({ onBoardUpdate }: AIChatSidebarProps) => {
     setIsSending(true);
     setError(null);
     try {
-      const response = await sendAIChatMessage(message);
+      const response = await sendAIChatMessage(boardId, message);
       setMessages((current) => [
         ...current,
         { role: "user", content: message },

@@ -1,8 +1,11 @@
-import type { BoardData, Card } from "@/lib/kanban";
+import type { BoardData, BoardSummary, Card } from "@/lib/kanban";
 
 const AUTH_API = "/api/auth";
-const BOARD_API = "/api/board";
+const BOARDS_API = "/api/boards";
 const AI_CHAT_API = "/api/ai/chat";
+
+const boardApi = (boardId: string) =>
+  `${BOARDS_API}/${encodeURIComponent(boardId)}`;
 
 export type ChatMessage = {
   role: "user" | "assistant";
@@ -56,8 +59,32 @@ export async function fetchCurrentUser(): Promise<string> {
   return ((await response.json()) as { username: string }).username;
 }
 
-export async function fetchBoard(): Promise<BoardData> {
-  const response = await request(BOARD_API);
+export async function fetchBoards(): Promise<BoardSummary[]> {
+  const response = await request(BOARDS_API);
+  return ((await response.json()) as { boards: BoardSummary[] }).boards;
+}
+
+export async function createBoard(title: string): Promise<BoardSummary> {
+  const response = await request(BOARDS_API, {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+  return (await response.json()) as BoardSummary;
+}
+
+export async function renameBoard(boardId: string, title: string): Promise<void> {
+  await request(boardApi(boardId), {
+    method: "PATCH",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteBoard(boardId: string): Promise<void> {
+  await request(boardApi(boardId), { method: "DELETE" });
+}
+
+export async function fetchBoard(boardId: string): Promise<BoardData> {
+  const response = await request(boardApi(boardId));
   return (await response.json()) as BoardData;
 }
 
@@ -72,9 +99,10 @@ export async function clearAIChatHistory(): Promise<void> {
 }
 
 export async function sendAIChatMessage(
+  boardId: string,
   message: string
 ): Promise<{ message: string }> {
-  const response = await request(AI_CHAT_API, {
+  const response = await request(`${boardApi(boardId)}/ai/chat`, {
     method: "POST",
     body: JSON.stringify({ message }),
   });
@@ -82,22 +110,24 @@ export async function sendAIChatMessage(
 }
 
 export async function renameColumn(
+  boardId: string,
   columnId: string,
   title: string
 ): Promise<void> {
-  await request(`${BOARD_API}/columns/${encodeURIComponent(columnId)}`, {
+  await request(`${boardApi(boardId)}/columns/${encodeURIComponent(columnId)}`, {
     method: "PATCH",
     body: JSON.stringify({ title }),
   });
 }
 
 export async function createCard(
+  boardId: string,
   columnId: string,
   title: string,
   details: string
 ): Promise<Card> {
   const response = await request(
-    `${BOARD_API}/columns/${encodeURIComponent(columnId)}/cards`,
+    `${boardApi(boardId)}/columns/${encodeURIComponent(columnId)}/cards`,
     {
       method: "POST",
       body: JSON.stringify({ title, details }),
@@ -107,12 +137,13 @@ export async function createCard(
 }
 
 export async function editCard(
+  boardId: string,
   cardId: string,
   title: string,
   details: string
 ): Promise<Card> {
   const response = await request(
-    `${BOARD_API}/cards/${encodeURIComponent(cardId)}`,
+    `${boardApi(boardId)}/cards/${encodeURIComponent(cardId)}`,
     {
       method: "PATCH",
       body: JSON.stringify({ title, details }),
@@ -122,18 +153,19 @@ export async function editCard(
 }
 
 export async function moveCard(
+  boardId: string,
   cardId: string,
   columnId: string,
   position: number
 ): Promise<void> {
-  await request(`${BOARD_API}/cards/${encodeURIComponent(cardId)}/move`, {
+  await request(`${boardApi(boardId)}/cards/${encodeURIComponent(cardId)}/move`, {
     method: "PATCH",
     body: JSON.stringify({ columnId, position }),
   });
 }
 
-export async function deleteCard(cardId: string): Promise<void> {
-  await request(`${BOARD_API}/cards/${encodeURIComponent(cardId)}`, {
+export async function deleteCard(boardId: string, cardId: string): Promise<void> {
+  await request(`${boardApi(boardId)}/cards/${encodeURIComponent(cardId)}`, {
     method: "DELETE",
   });
 }

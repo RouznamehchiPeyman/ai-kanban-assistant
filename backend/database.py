@@ -17,6 +17,7 @@ DATABASE_PATH = Path(
     )
 )
 SESSION_LIFETIME_DAYS = 7
+DEFAULT_BOARD_TITLE = "My board"
 DEFAULT_COLUMN_TITLES = ("Backlog", "Discovery", "In Progress", "Review", "Done")
 DEMO_CARDS = (
     (
@@ -62,8 +63,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE TABLE IF NOT EXISTS boards (
     id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_boards_user_id ON boards(user_id);
 
 CREATE TABLE IF NOT EXISTS columns (
     id TEXT PRIMARY KEY,
@@ -94,6 +99,25 @@ CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user_id_id
 ON ai_chat_messages(user_id, id);
 """
 
+# Databases from before multiple boards have one untitled board per user, kept
+# unique by boards.user_id. SQLite cannot drop that constraint, so the table is
+# rebuilt with foreign keys off; dropping it with them on would cascade-delete
+# every column and card.
+BOARDS_MIGRATION = f"""
+BEGIN;
+CREATE TABLE boards_migrated (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO boards_migrated (id, user_id, title)
+SELECT id, user_id, '{DEFAULT_BOARD_TITLE}' FROM boards ORDER BY rowid;
+DROP TABLE boards;
+ALTER TABLE boards_migrated RENAME TO boards;
+COMMIT;
+"""
+
 
 @dataclass
 class User:
@@ -122,7 +146,14 @@ class Column:
 class Board:
     id: str
     user_id: str
+    title: str
     columns: list[Column]
+
+
+@dataclass
+class BoardSummary:
+    id: str
+    title: str
 
 
 @dataclass
@@ -162,6 +193,13 @@ class BoardDatabase:
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
+            board_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(boards)")
+            }
+            if board_columns and "title" not in board_columns:
+                connection.execute("PRAGMA foreign_keys = OFF")
+                connection.executescript(BOARDS_MIGRATION)
+                connection.execute("PRAGMA foreign_keys = ON")
             connection.executescript(SCHEMA)
             user_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(users)")
@@ -184,7 +222,9 @@ class BoardDatabase:
                     "VALUES (?, ?, ?)",
                     (user_id, username, password_hash),
                 )
-                self._create_starter_board(connection, user_id)
+                self._insert_board(
+                    connection, user_id, DEFAULT_BOARD_TITLE, DEMO_CARDS
+                )
             elif row["password_hash"] is None:
                 user_id = row["id"]
                 connection.execute(
@@ -245,18 +285,55 @@ class BoardDatabase:
                 "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
             )
 
+    def create_board(self, user_id: str, title: str) -> Board:
+        with self._connection() as connection:
+            board_id = self._insert_board(connection, user_id, title)
+            board = self._get_board(connection, board_id)
+            assert board is not None
+            return board
+
+    def list_boards(self, user_id: str) -> list[BoardSummary]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, title FROM boards WHERE user_id = ? "
+                "ORDER BY created_at, rowid",
+                (user_id,),
+            ).fetchall()
+            return [BoardSummary(id=row["id"], title=row["title"]) for row in rows]
+
     def get_board(self, board_id: str) -> Board | None:
         with self._connection() as connection:
             return self._get_board(connection, board_id)
 
-    def get_board_for_user(self, user_id: str) -> Board | None:
+    def get_user_board(self, user_id: str, board_id: str) -> Board | None:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT id FROM boards WHERE user_id = ?", (user_id,)
+                "SELECT id FROM boards WHERE id = ? AND user_id = ?",
+                (board_id, user_id),
             ).fetchone()
             if row is None:
                 return None
             return self._get_board(connection, row["id"])
+
+    def rename_board(self, user_id: str, board_id: str, title: str) -> bool:
+        with self._connection() as connection:
+            result = connection.execute(
+                "UPDATE boards SET title = ? WHERE id = ? AND user_id = ?",
+                (title, board_id, user_id),
+            )
+            return result.rowcount > 0
+
+    def delete_board(self, user_id: str, board_id: str) -> bool:
+        """Delete a board unless it is the user's only board."""
+        with self._connection() as connection:
+            result = connection.execute(
+                """
+                DELETE FROM boards WHERE id = ? AND user_id = ?
+                AND (SELECT COUNT(*) FROM boards WHERE user_id = ?) > 1
+                """,
+                (board_id, user_id, user_id),
+            )
+            return result.rowcount > 0
 
     def rename_column(
         self,
@@ -613,7 +690,7 @@ class BoardDatabase:
         cls, connection: sqlite3.Connection, board_id: str
     ) -> Board | None:
         board_row = connection.execute(
-            "SELECT id, user_id FROM boards WHERE id = ?", (board_id,)
+            "SELECT id, user_id, title FROM boards WHERE id = ?", (board_id,)
         ).fetchone()
         if board_row is None:
             return None
@@ -641,17 +718,24 @@ class BoardDatabase:
         return Board(
             id=board_row["id"],
             user_id=board_row["user_id"],
+            title=board_row["title"],
             columns=columns,
         )
 
     @staticmethod
-    def _create_starter_board(connection: sqlite3.Connection, user_id: str) -> None:
+    def _insert_board(
+        connection: sqlite3.Connection,
+        user_id: str,
+        title: str,
+        column_cards: Sequence[Sequence[tuple[str, str]]] = ((),) * 5,
+    ) -> str:
         board_id = str(uuid4())
         connection.execute(
-            "INSERT INTO boards (id, user_id) VALUES (?, ?)", (board_id, user_id)
+            "INSERT INTO boards (id, user_id, title) VALUES (?, ?, ?)",
+            (board_id, user_id, title),
         )
-        for column_position, (title, cards) in enumerate(
-            zip(DEFAULT_COLUMN_TITLES, DEMO_CARDS, strict=True)
+        for column_position, (column_title, cards) in enumerate(
+            zip(DEFAULT_COLUMN_TITLES, column_cards, strict=True)
         ):
             column_id = str(uuid4())
             connection.execute(
@@ -659,7 +743,7 @@ class BoardDatabase:
                 INSERT INTO columns (id, board_id, title, position)
                 VALUES (?, ?, ?, ?)
                 """,
-                (column_id, board_id, title, column_position),
+                (column_id, board_id, column_title, column_position),
             )
             for card_position, (card_title, details) in enumerate(cards):
                 connection.execute(
@@ -675,6 +759,7 @@ class BoardDatabase:
                         card_position,
                     ),
                 )
+        return board_id
 
     @staticmethod
     def _user_from_row(row: sqlite3.Row | None) -> User | None:

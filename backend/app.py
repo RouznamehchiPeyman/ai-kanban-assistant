@@ -26,6 +26,7 @@ from database import (
     User,
 )
 from limits import (
+    BOARD_TITLE_MAX_LENGTH,
     CARD_DETAILS_MAX_LENGTH,
     CARD_TITLE_MAX_LENGTH,
     COLUMN_TITLE_MAX_LENGTH,
@@ -56,6 +57,12 @@ STATIC_DIR = Path(__file__).parent / "static"
 SESSION_COOKIE = "kanban_session"
 
 
+BoardTitle = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=BOARD_TITLE_MAX_LENGTH
+    ),
+]
 ColumnTitle = Annotated[
     str,
     StringConstraints(
@@ -100,6 +107,10 @@ class LoginRequest(BaseModel):
     password: Annotated[str, StringConstraints(max_length=PASSWORD_MAX_LENGTH)]
 
 
+class BoardTitleRequest(BaseModel):
+    title: BoardTitle
+
+
 class ColumnRenameRequest(BaseModel):
     title: ColumnTitle
 
@@ -137,8 +148,8 @@ def current_user(
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
-def _user_board(user: User) -> Board:
-    board = database.get_board_for_user(user.id)
+def _user_board(user: User, board_id: str) -> Board:
+    board = database.get_user_board(user.id, board_id)
     if board is None:
         raise HTTPException(status_code=404, detail="Board not found")
     return board
@@ -174,7 +185,7 @@ def _board_json(board: Board) -> dict[str, object]:
                 "title": card.title,
                 "details": card.details,
             }
-    return {"columns": columns, "cards": cards}
+    return {"id": board.id, "title": board.title, "columns": columns, "cards": cards}
 
 
 def _card_json(card: Card) -> dict[str, str]:
@@ -213,40 +224,75 @@ def read_current_user(user: CurrentUser) -> dict[str, str]:
     return {"username": user.username}
 
 
-@app.get("/api/board")
-def read_board(user: CurrentUser) -> dict[str, object]:
-    return _board_json(_user_board(user))
+@app.get("/api/boards")
+def list_boards(user: CurrentUser) -> dict[str, list[dict[str, str]]]:
+    return {
+        "boards": [
+            {"id": board.id, "title": board.title}
+            for board in database.list_boards(user.id)
+        ]
+    }
 
 
-@app.patch("/api/board/columns/{column_id}")
-def rename_board_column(
-    user: CurrentUser, column_id: str, request: ColumnRenameRequest
+@app.post("/api/boards", status_code=status.HTTP_201_CREATED)
+def create_board(user: CurrentUser, request: BoardTitleRequest) -> dict[str, str]:
+    board = database.create_board(user.id, request.title)
+    return {"id": board.id, "title": board.title}
+
+
+@app.patch("/api/boards/{board_id}")
+def rename_board(
+    user: CurrentUser, board_id: str, request: BoardTitleRequest
 ) -> dict[str, str]:
-    board = _user_board(user)
+    if not database.rename_board(user.id, board_id, request.title):
+        raise HTTPException(status_code=404, detail="Board not found")
+    return {"id": board_id, "title": request.title}
+
+
+@app.delete("/api/boards/{board_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_board(user: CurrentUser, board_id: str) -> Response:
+    _user_board(user, board_id)
+    if not database.delete_board(user.id, board_id):
+        raise HTTPException(
+            status_code=409, detail="You cannot delete your only board."
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/boards/{board_id}")
+def read_board(user: CurrentUser, board_id: str) -> dict[str, object]:
+    return _board_json(_user_board(user, board_id))
+
+
+@app.patch("/api/boards/{board_id}/columns/{column_id}")
+def rename_board_column(
+    user: CurrentUser, board_id: str, column_id: str, request: ColumnRenameRequest
+) -> dict[str, str]:
+    board = _user_board(user, board_id)
     if not database.rename_column(board.id, column_id, request.title):
         raise HTTPException(status_code=404, detail="Column not found")
     return {"id": column_id, "title": request.title}
 
 
 @app.post(
-    "/api/board/columns/{column_id}/cards",
+    "/api/boards/{board_id}/columns/{column_id}/cards",
     status_code=status.HTTP_201_CREATED,
 )
 def create_board_card(
-    user: CurrentUser, column_id: str, request: CardCreateRequest
+    user: CurrentUser, board_id: str, column_id: str, request: CardCreateRequest
 ) -> dict[str, str]:
-    board = _user_board(user)
+    board = _user_board(user, board_id)
     if column_id not in {column.id for column in board.columns}:
         raise HTTPException(status_code=404, detail="Column not found")
     card = database.create_card(column_id, request.title, request.details)
     return _card_json(card)
 
 
-@app.patch("/api/board/cards/{card_id}")
+@app.patch("/api/boards/{board_id}/cards/{card_id}")
 def update_board_card(
-    user: CurrentUser, card_id: str, request: CardUpdateRequest
+    user: CurrentUser, board_id: str, card_id: str, request: CardUpdateRequest
 ) -> dict[str, str]:
-    board = _user_board(user)
+    board = _user_board(user, board_id)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
         raise HTTPException(status_code=404, detail="Card not found")
@@ -256,11 +302,11 @@ def update_board_card(
     return _card_json(updated)
 
 
-@app.patch("/api/board/cards/{card_id}/move")
+@app.patch("/api/boards/{board_id}/cards/{card_id}/move")
 def move_board_card(
-    user: CurrentUser, card_id: str, request: CardMoveRequest
+    user: CurrentUser, board_id: str, card_id: str, request: CardMoveRequest
 ) -> dict[str, str]:
-    board = _user_board(user)
+    board = _user_board(user, board_id)
     column_ids = {column.id for column in board.columns}
     card = database.get_card(card_id)
     if card is None or card.column_id not in column_ids:
@@ -274,11 +320,11 @@ def move_board_card(
 
 
 @app.delete(
-    "/api/board/cards/{card_id}",
+    "/api/boards/{board_id}/cards/{card_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def delete_board_card(user: CurrentUser, card_id: str) -> Response:
-    board = _user_board(user)
+def delete_board_card(user: CurrentUser, board_id: str, card_id: str) -> Response:
+    board = _user_board(user, board_id)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
         raise HTTPException(status_code=404, detail="Card not found")
@@ -300,11 +346,11 @@ async def openai_connectivity_check(_: CurrentUser) -> dict[str, str]:
     return {"answer": answer}
 
 
-@app.post("/api/ai/chat")
+@app.post("/api/boards/{board_id}/ai/chat")
 async def chat_with_board(
-    user: CurrentUser, request: AIChatRequest
+    user: CurrentUser, board_id: str, request: AIChatRequest
 ) -> dict[str, object]:
-    board = _user_board(user)
+    board = _user_board(user, board_id)
 
     history = database.get_recent_ai_messages(user.id, limit=10)
     try:
