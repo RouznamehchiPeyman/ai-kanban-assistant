@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Response, status
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -11,11 +11,29 @@ from ai_chat import (
     InvalidAIOutputError,
     generate_board_chat_response,
 )
-from database import Board, BoardDatabase, Card, InvalidBoardOperationError
+from auth import (
+    hash_password,
+    new_session_token,
+    session_token_hash,
+    verify_password,
+)
+from database import (
+    SESSION_LIFETIME_DAYS,
+    Board,
+    BoardDatabase,
+    Card,
+    InvalidBoardOperationError,
+    User,
+)
 from limits import (
     CARD_DETAILS_MAX_LENGTH,
     CARD_TITLE_MAX_LENGTH,
     COLUMN_TITLE_MAX_LENGTH,
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
+    USERNAME_MAX_LENGTH,
+    USERNAME_MIN_LENGTH,
+    USERNAME_PATTERN,
 )
 from openai_client import (
     MissingOpenAIAPIKeyError,
@@ -35,6 +53,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Project Management MVP", lifespan=lifespan)
 STATIC_DIR = Path(__file__).parent / "static"
+SESSION_COOKIE = "kanban_session"
 
 
 ColumnTitle = Annotated[
@@ -53,6 +72,32 @@ CardDetails = Annotated[
     str,
     StringConstraints(strip_whitespace=True, max_length=CARD_DETAILS_MAX_LENGTH),
 ]
+
+
+class SignUpRequest(BaseModel):
+    username: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=USERNAME_MIN_LENGTH,
+            max_length=USERNAME_MAX_LENGTH,
+            pattern=USERNAME_PATTERN,
+        ),
+    ]
+    password: Annotated[
+        str,
+        StringConstraints(
+            min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH
+        ),
+    ]
+
+
+class LoginRequest(BaseModel):
+    username: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, max_length=USERNAME_MAX_LENGTH),
+    ]
+    password: Annotated[str, StringConstraints(max_length=PASSWORD_MAX_LENGTH)]
 
 
 class ColumnRenameRequest(BaseModel):
@@ -76,14 +121,40 @@ class CardMoveRequest(BaseModel):
     position: int | None = Field(default=None, ge=0)
 
 
-def _board_for_username(username: str) -> Board:
-    user = database.get_user_by_username(username)
+def current_user(
+    kanban_session: Annotated[str | None, Cookie()] = None,
+) -> User:
+    user = (
+        database.get_session_user(session_token_hash(kanban_session))
+        if kanban_session
+        else None
+    )
     if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=401, detail="Please sign in.")
+    return user
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+
+def _user_board(user: User) -> Board:
     board = database.get_board_for_user(user.id)
     if board is None:
         raise HTTPException(status_code=404, detail="Board not found")
     return board
+
+
+def _start_session(response: Response, user: User) -> dict[str, str]:
+    token = new_session_token()
+    database.create_session(user.id, session_token_hash(token))
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_LIFETIME_DAYS * 24 * 60 * 60,
+        httponly=True,
+        samesite="strict",
+    )
+    return {"username": user.username}
 
 
 def _board_json(board: Board) -> dict[str, object]:
@@ -110,40 +181,72 @@ def _card_json(card: Card) -> dict[str, str]:
     return {"id": card.id, "title": card.title, "details": card.details}
 
 
-@app.get("/api/users/{username}/board")
-def read_board(username: str) -> dict[str, object]:
-    return _board_json(_board_for_username(username))
+@app.post("/api/auth/signup", status_code=status.HTTP_201_CREATED)
+def sign_up(request: SignUpRequest, response: Response) -> dict[str, str]:
+    user = database.create_user(request.username, hash_password(request.password))
+    if user is None:
+        raise HTTPException(status_code=409, detail="That username is already taken.")
+    return _start_session(response, user)
 
 
-@app.patch("/api/users/{username}/board/columns/{column_id}")
+@app.post("/api/auth/login")
+def log_in(request: LoginRequest, response: Response) -> dict[str, str]:
+    record = database.get_user_with_password_hash(request.username)
+    if record is None or not verify_password(request.password, record[1]):
+        raise HTTPException(
+            status_code=401, detail="Incorrect username or password."
+        )
+    return _start_session(response, record[0])
+
+
+@app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def log_out(kanban_session: Annotated[str | None, Cookie()] = None) -> Response:
+    if kanban_session:
+        database.delete_session(session_token_hash(kanban_session))
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="strict")
+    return response
+
+
+@app.get("/api/auth/me")
+def read_current_user(user: CurrentUser) -> dict[str, str]:
+    return {"username": user.username}
+
+
+@app.get("/api/board")
+def read_board(user: CurrentUser) -> dict[str, object]:
+    return _board_json(_user_board(user))
+
+
+@app.patch("/api/board/columns/{column_id}")
 def rename_board_column(
-    username: str, column_id: str, request: ColumnRenameRequest
+    user: CurrentUser, column_id: str, request: ColumnRenameRequest
 ) -> dict[str, str]:
-    board = _board_for_username(username)
+    board = _user_board(user)
     if not database.rename_column(board.id, column_id, request.title):
         raise HTTPException(status_code=404, detail="Column not found")
     return {"id": column_id, "title": request.title}
 
 
 @app.post(
-    "/api/users/{username}/board/columns/{column_id}/cards",
+    "/api/board/columns/{column_id}/cards",
     status_code=status.HTTP_201_CREATED,
 )
 def create_board_card(
-    username: str, column_id: str, request: CardCreateRequest
+    user: CurrentUser, column_id: str, request: CardCreateRequest
 ) -> dict[str, str]:
-    board = _board_for_username(username)
+    board = _user_board(user)
     if column_id not in {column.id for column in board.columns}:
         raise HTTPException(status_code=404, detail="Column not found")
     card = database.create_card(column_id, request.title, request.details)
     return _card_json(card)
 
 
-@app.patch("/api/users/{username}/board/cards/{card_id}")
+@app.patch("/api/board/cards/{card_id}")
 def update_board_card(
-    username: str, card_id: str, request: CardUpdateRequest
+    user: CurrentUser, card_id: str, request: CardUpdateRequest
 ) -> dict[str, str]:
-    board = _board_for_username(username)
+    board = _user_board(user)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
         raise HTTPException(status_code=404, detail="Card not found")
@@ -153,11 +256,11 @@ def update_board_card(
     return _card_json(updated)
 
 
-@app.patch("/api/users/{username}/board/cards/{card_id}/move")
+@app.patch("/api/board/cards/{card_id}/move")
 def move_board_card(
-    username: str, card_id: str, request: CardMoveRequest
+    user: CurrentUser, card_id: str, request: CardMoveRequest
 ) -> dict[str, str]:
-    board = _board_for_username(username)
+    board = _user_board(user)
     column_ids = {column.id for column in board.columns}
     card = database.get_card(card_id)
     if card is None or card.column_id not in column_ids:
@@ -171,11 +274,11 @@ def move_board_card(
 
 
 @app.delete(
-    "/api/users/{username}/board/cards/{card_id}",
+    "/api/board/cards/{card_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def delete_board_card(username: str, card_id: str) -> Response:
-    board = _board_for_username(username)
+def delete_board_card(user: CurrentUser, card_id: str) -> Response:
+    board = _user_board(user)
     card = database.get_card(card_id)
     if card is None or card.column_id not in {column.id for column in board.columns}:
         raise HTTPException(status_code=404, detail="Card not found")
@@ -185,7 +288,7 @@ def delete_board_card(username: str, card_id: str) -> Response:
 
 
 @app.get("/api/ai/check")
-async def openai_connectivity_check() -> dict[str, str]:
+async def openai_connectivity_check(_: CurrentUser) -> dict[str, str]:
     try:
         answer = await check_openai()
     except MissingOpenAIAPIKeyError as error:
@@ -197,16 +300,11 @@ async def openai_connectivity_check() -> dict[str, str]:
     return {"answer": answer}
 
 
-@app.post("/api/users/{username}/ai/chat")
+@app.post("/api/ai/chat")
 async def chat_with_board(
-    username: str, request: AIChatRequest
+    user: CurrentUser, request: AIChatRequest
 ) -> dict[str, object]:
-    user = database.get_user_by_username(username)
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
-    board = database.get_board_for_user(user.id)
-    if board is None:
-        raise HTTPException(status_code=404, detail="Board not found")
+    board = _user_board(user)
 
     history = database.get_recent_ai_messages(user.id, limit=10)
     try:
@@ -247,11 +345,8 @@ async def chat_with_board(
     }
 
 
-@app.get("/api/users/{username}/ai/chat")
-def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]:
-    user = database.get_user_by_username(username)
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
+@app.get("/api/ai/chat")
+def read_ai_chat_history(user: CurrentUser) -> dict[str, list[dict[str, str]]]:
     messages = database.get_ai_chat_history(user.id)
     return {
         "messages": [
@@ -262,13 +357,10 @@ def read_ai_chat_history(username: str) -> dict[str, list[dict[str, str]]]:
 
 
 @app.delete(
-    "/api/users/{username}/ai/chat/history",
+    "/api/ai/chat/history",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def clear_ai_chat_history(username: str) -> Response:
-    user = database.get_user_by_username(username)
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
+def clear_ai_chat_history(user: CurrentUser) -> Response:
     database.clear_ai_chat_history(user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

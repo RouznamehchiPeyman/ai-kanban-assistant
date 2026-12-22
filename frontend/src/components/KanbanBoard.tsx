@@ -24,8 +24,10 @@ import {
   deleteCard as deleteCardRequest,
   editCard as editCardRequest,
   fetchBoard,
+  fetchCurrentUser,
   moveCard as moveCardRequest,
   renameColumn as renameColumnRequest,
+  signOut,
 } from "@/lib/api";
 import { moveCard as reorderCard, type BoardData } from "@/lib/kanban";
 
@@ -49,7 +51,8 @@ const errorMessage = (error: unknown) =>
 export const KanbanBoard = () => {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
-  const [isSignedIn, setIsSignedIn] = useState(false);
+  const [username, setUsername] = useState<string | null>(null);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +80,13 @@ export const KanbanBoard = () => {
     }
   }, []);
 
+  useEffect(() => {
+    void fetchCurrentUser()
+      .then(setUsername, () => setUsername(null))
+      .finally(() => setIsCheckingSession(false));
+  }, []);
+
+  const isSignedIn = username !== null;
   useEffect(() => {
     if (isSignedIn) {
       void loadBoard();
@@ -249,10 +259,26 @@ export const KanbanBoard = () => {
     );
   };
 
-  const handleSignIn = () => {
+  const handleSignIn = (signedInUsername: string) => {
     setIsLoading(true);
-    setIsSignedIn(true);
+    setUsername(signedInUsername);
   };
+
+  const handleSignOut = async () => {
+    setError(null);
+    try {
+      await signOut();
+    } catch (reason) {
+      setError(`Could not sign out: ${errorMessage(reason)}`);
+      return;
+    }
+    setBoard(null);
+    setUsername(null);
+  };
+
+  if (isCheckingSession) {
+    return null;
+  }
 
   if (!isSignedIn) {
     return <SignInForm onSignIn={handleSignIn} />;
@@ -285,7 +311,7 @@ export const KanbanBoard = () => {
           )}
           <button
             type="button"
-            onClick={() => setIsSignedIn(false)}
+            onClick={() => void handleSignOut()}
             className="ml-3 rounded-full border border-[var(--stroke)] px-5 py-3 text-sm font-semibold text-[var(--navy-dark)]"
           >
             Sign out
@@ -320,14 +346,22 @@ export const KanbanBoard = () => {
               </p>
             </div>
             <div className="flex shrink-0 flex-col items-end gap-3">
-              <button
-                type="button"
-                onClick={() => setIsSignedIn(false)}
-                disabled={isBusy}
-                className="rounded-full border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)] transition hover:border-[var(--primary-blue)]"
-              >
-                Sign out
-              </button>
+              <div className="flex items-center gap-3">
+                <p className="text-sm text-[var(--gray-text)]">
+                  Signed in as{" "}
+                  <span className="font-semibold text-[var(--navy-dark)]">
+                    {username}
+                  </span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={isBusy}
+                  className="rounded-full border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)] transition hover:border-[var(--primary-blue)]"
+                >
+                  Sign out
+                </button>
+              </div>
               <div className="rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-5 py-4">
                 <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[var(--gray-text)]">
                   Focus

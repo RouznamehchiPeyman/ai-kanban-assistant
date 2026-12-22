@@ -1,79 +1,160 @@
 import { execFileSync } from "node:child_process";
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 type TestBoard = {
   columns: Array<{ id: string; title: string; cardIds: string[] }>;
   cards: Record<string, { id: string; title: string; details: string }>;
 };
 
-const signIn = async (page: Page) => {
-  await page.getByLabel("Username").fill("user");
-  await page.getByLabel("Password").fill("password");
-  await page.getByRole("button", { name: "Sign in" }).click();
+const PASSWORD = "e2e password";
+
+const uniqueUsername = () =>
+  `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+const signUp = async (page: Page) => {
+  const username = uniqueUsername();
+  const response = await page.request.post("/api/auth/signup", {
+    data: { username, password: PASSWORD },
+  });
+  expect(response.status()).toBe(201);
+  return username;
 };
 
-const readBoard = async (request: APIRequestContext) => {
-  const response = await request.get("/api/users/user/board");
+const readBoard = async (page: Page) => {
+  const response = await page.request.get("/api/board");
   expect(response.ok()).toBe(true);
   return (await response.json()) as TestBoard;
 };
 
-const clearColumn = async (
-  request: APIRequestContext,
-  column: TestBoard["columns"][number]
-) => {
+const clearColumn = async (page: Page, column: TestBoard["columns"][number]) => {
   for (const cardId of column.cardIds) {
-    const response = await request.delete(
-      `/api/users/user/board/cards/${cardId}`
-    );
+    const response = await page.request.delete(`/api/board/cards/${cardId}`);
     expect(response.status()).toBe(204);
   }
 };
 
 test("loads the kanban board", async ({ page }) => {
+  const username = await signUp(page);
   await page.goto("/");
-  await signIn(page);
   await expect(page.getByRole("heading", { name: "Kanban Studio" })).toBeVisible();
+  await expect(page.getByText(username, { exact: true })).toBeVisible();
   await expect(page.locator('[data-testid^="column-"]')).toHaveCount(5);
 });
 
-test("requires valid credentials and returns to login after sign-out", async ({
+test("signs up, stays signed in after reload, signs out, and signs back in", async ({
   page,
 }) => {
+  const username = uniqueUsername();
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Sign in to Kanban Studio" })
   ).toBeVisible();
   await expect(page.locator('[data-testid^="column-"]')).toHaveCount(0);
+  expect((await page.request.get("/api/board")).status()).toBe(401);
 
-  await page.getByLabel("Username").fill("invalid");
-  await page.getByLabel("Password").fill("password");
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(
-    page.getByText("Incorrect username or password.", { exact: true })
-  ).toBeVisible();
-  await expect(page.locator('[data-testid^="column-"]')).toHaveCount(0);
-
-  await page.getByLabel("Username").fill("user");
-  await page.getByLabel("Password").fill("password");
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Create an account" }).click();
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { name: "Kanban Studio" })).toBeVisible();
+  await expect(page.getByText(username, { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(page.locator('[data-testid^="column-"]')).toHaveCount(5);
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(
     page.getByRole("heading", { name: "Sign in to Kanban Studio" })
   ).toBeVisible();
   await expect(page.locator('[data-testid^="column-"]')).toHaveCount(0);
+  expect((await page.request.get("/api/board")).status()).toBe(401);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Sign in to Kanban Studio" })
+  ).toBeVisible();
+
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill("wrong password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(
+    page.getByText("Incorrect username or password.", { exact: true })
+  ).toBeVisible();
+  await expect(page.locator('[data-testid^="column-"]')).toHaveCount(0);
+
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.locator('[data-testid^="column-"]')).toHaveCount(5);
+});
+
+test("rejects a taken username on sign-up", async ({ page }) => {
+  const username = await signUp(page);
+  await page.request.post("/api/auth/logout");
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Create an account" }).click();
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(
+    page.getByText("That username is already taken.", { exact: true })
+  ).toBeVisible();
+});
+
+test("keeps each user's board and chat private", async ({ browser }) => {
+  const aliceContext = await browser.newContext();
+  const bobContext = await browser.newContext();
+  try {
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+    await signUp(alice);
+    await signUp(bob);
+
+    const aliceBoard = await readBoard(alice);
+    const created = await alice.request.post(
+      `/api/board/columns/${aliceBoard.columns[0].id}/cards`,
+      { data: { title: "Alice private card", details: "" } }
+    );
+    expect(created.status()).toBe(201);
+    const aliceCard = (await created.json()) as { id: string };
+
+    await bob.goto("/");
+    await expect(bob.locator('[data-testid^="column-"]')).toHaveCount(5);
+    await expect(bob.getByText("Alice private card")).toHaveCount(0);
+    const bobBoard = await readBoard(bob);
+    expect(bobBoard.cards[aliceCard.id]).toBeUndefined();
+    expect(
+      (
+        await bob.request.patch(`/api/board/cards/${aliceCard.id}`, {
+          data: { title: "Taken over", details: "" },
+        })
+      ).status()
+    ).toBe(404);
+    expect(
+      (await bob.request.delete(`/api/board/cards/${aliceCard.id}`)).status()
+    ).toBe(404);
+    expect(
+      (
+        await bob.request.patch(
+          `/api/board/columns/${aliceBoard.columns[0].id}`,
+          { data: { title: "Taken over" } }
+        )
+      ).status()
+    ).toBe(404);
+    expect(await (await bob.request.get("/api/ai/chat")).json()).toEqual({
+      messages: [],
+    });
+
+    await alice.goto("/");
+    await expect(alice.getByText("Alice private card")).toBeVisible();
+  } finally {
+    await aliceContext.close();
+    await bobContext.close();
+  }
 });
 
 test("adds a card to a column", async ({ page }) => {
+  await signUp(page);
   await page.goto("/");
-  await signIn(page);
   const firstColumn = page.locator('[data-testid^="column-"]').first();
   const title = `Playwright card ${Date.now()}`;
   await firstColumn.getByRole("button", { name: /add a card/i }).click();
@@ -91,15 +172,14 @@ test("adds a card to a column", async ({ page }) => {
 
 test("creates a card in an empty column and persists it after refresh", async ({
   page,
-  request,
 }) => {
-  const board = await readBoard(request);
+  await signUp(page);
+  const board = await readBoard(page);
   const targetColumn = board.columns[4];
-  await clearColumn(request, targetColumn);
+  await clearColumn(page, targetColumn);
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
-  await signIn(page);
   const column = page.getByTestId(`column-${targetColumn.id}`);
   const title = `Empty column create ${Date.now()}`;
   await expect(column.getByText("Drop a card here")).toBeVisible();
@@ -110,7 +190,6 @@ test("creates a card in an empty column and persists it after refresh", async ({
   await expect(column.getByText(title, { exact: true })).toBeVisible();
 
   await page.reload();
-  await signIn(page);
   await expect(
     page.getByTestId(`column-${targetColumn.id}`).getByText(title, { exact: true })
   ).toBeVisible();
@@ -118,17 +197,16 @@ test("creates a card in an empty column and persists it after refresh", async ({
 
 test("drags a card into an adjacent empty column and persists after refresh", async ({
   page,
-  request,
 }) => {
-  const board = await readBoard(request);
+  await signUp(page);
+  const board = await readBoard(page);
   const sourceColumn = board.columns[2];
   const targetColumn = board.columns[1];
   const cardId = sourceColumn.cardIds[0];
-  await clearColumn(request, targetColumn);
+  await clearColumn(page, targetColumn);
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
-  await signIn(page);
   const sourceCard = page.getByTestId(`card-${cardId}`);
   const destination = page.getByTestId(`column-${targetColumn.id}`);
   await expect(destination.getByText("Drop a card here")).toBeVisible();
@@ -154,7 +232,6 @@ test("drags a card into an adjacent empty column and persists after refresh", as
   await expect(destination.getByTestId(`card-${cardId}`)).toBeVisible();
 
   await page.reload();
-  await signIn(page);
   await expect(
     page.getByTestId(`column-${targetColumn.id}`).getByTestId(`card-${cardId}`)
   ).toBeVisible();
@@ -162,22 +239,22 @@ test("drags a card into an adjacent empty column and persists after refresh", as
 
 test("AI moves a card into an empty column and it persists after refresh", async ({
   page,
-  request,
 }) => {
-  const board = await readBoard(request);
+  await signUp(page);
+  const board = await readBoard(page);
   const sourceColumn = board.columns[2];
   const targetColumn = board.columns[4];
   const cardId = sourceColumn.cardIds[0];
-  await clearColumn(request, targetColumn);
+  await clearColumn(page, targetColumn);
 
-  await page.route("**/api/users/user/ai/chat", async (route) => {
+  await page.route("**/api/ai/chat", async (route) => {
     if (route.request().method() === "GET") {
       await route.continue();
       return;
     }
 
-    const moved = await request.patch(
-      `/api/users/user/board/cards/${cardId}/move`,
+    const moved = await page.request.patch(
+      `/api/board/cards/${cardId}/move`,
       { data: { columnId: targetColumn.id, position: 0 } }
     );
     expect(moved.ok()).toBe(true);
@@ -190,7 +267,6 @@ test("AI moves a card into an empty column and it persists after refresh", async
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
-  await signIn(page);
   const chat = page.getByRole("complementary", { name: "AI chat" });
   await chat.getByLabel("Message").fill("Move the card into Done.");
   await chat.getByRole("button", { name: "Send" }).click();
@@ -200,7 +276,6 @@ test("AI moves a card into an empty column and it persists after refresh", async
   ).toBeVisible();
 
   await page.reload();
-  await signIn(page);
   await expect(
     page.getByTestId(`column-${targetColumn.id}`).getByTestId(`card-${cardId}`)
   ).toBeVisible();
@@ -208,8 +283,8 @@ test("AI moves a card into an empty column and it persists after refresh", async
 
 test("moves a card between columns", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  await signUp(page);
   await page.goto("/");
-  await signIn(page);
   const columns = page.locator('[data-testid^="column-"]');
   const sourceColumn = columns.first();
   const targetColumn = columns.nth(1);
@@ -283,8 +358,8 @@ test("persists card and column changes across refresh and Docker restart", async
   const renamedColumn = `Persisted column ${Date.now()}`;
 
   await page.setViewportSize({ width: 1920, height: 1080 });
+  await signUp(page);
   await page.goto("/");
-  await signIn(page);
   const columns = page.locator('[data-testid^="column-"]');
   const firstColumn = columns.first();
   const originalColumnTitle = await firstColumn
@@ -335,7 +410,6 @@ test("persists card and column changes across refresh and Docker restart", async
   await expect(targetColumn.getByTestId(cardTestId)).toBeVisible();
 
   await page.reload();
-  await signIn(page);
   await expect(
     page
       .locator('[data-testid^="column-"]')
@@ -385,7 +459,6 @@ test("persists card and column changes across refresh and Docker restart", async
   }
 
   await page.reload();
-  await signIn(page);
   await expect(
     page
       .locator('[data-testid^="column-"]')
@@ -426,7 +499,7 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
   let refreshedBoard: TestBoard | null = null;
   let submittedPayload: unknown;
 
-  await page.route("**/api/users/user/ai/chat", async (route) => {
+  await page.route("**/api/ai/chat", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({
         status: 200,
@@ -449,7 +522,7 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
     });
   });
 
-  await page.route("**/api/users/user/board", async (route) => {
+  await page.route("**/api/board", async (route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
       return;
@@ -487,8 +560,8 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
     });
   });
 
+  await signUp(page);
   await page.goto("/");
-  await signIn(page);
   const chat = page.getByRole("complementary", { name: "AI chat" });
   await chat.getByLabel("Message").fill("Create two cards.");
   await chat.getByRole("button", { name: "Send" }).click();
@@ -620,7 +693,7 @@ test("clears chat history and keeps it empty after reload", async ({ page }) => 
   let messages: Array<{ role: "user" | "assistant"; content: string }> = [];
   let clearRequests = 0;
 
-  await page.route("**/api/users/user/ai/chat", async (route) => {
+  await page.route("**/api/ai/chat", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({
         status: 200,
@@ -643,15 +716,15 @@ test("clears chat history and keeps it empty after reload", async ({ page }) => 
     });
   });
 
-  await page.route("**/api/users/user/ai/chat/history", async (route) => {
+  await page.route("**/api/ai/chat/history", async (route) => {
     expect(route.request().method()).toBe("DELETE");
     clearRequests += 1;
     messages = [];
     await route.fulfill({ status: 204 });
   });
 
+  await signUp(page);
   await page.goto("/");
-  await signIn(page);
   const chat = page.getByRole("complementary", { name: "AI chat" });
   const clearButton = chat.getByRole("button", { name: "Clear chat" });
   await expect(clearButton).toBeDisabled();
@@ -674,7 +747,6 @@ test("clears chat history and keeps it empty after reload", async ({ page }) => 
   expect(clearRequests).toBe(1);
 
   await page.reload();
-  await signIn(page);
   const reloadedChat = page.getByRole("complementary", { name: "AI chat" });
   await expect(
     reloadedChat.getByText("Your conversation will appear here.")

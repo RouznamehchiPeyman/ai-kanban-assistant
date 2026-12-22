@@ -12,6 +12,10 @@ import {
 } from "@/lib/limits";
 
 const api = vi.hoisted(() => ({
+  fetchCurrentUser: vi.fn(),
+  signIn: vi.fn(),
+  signUp: vi.fn(),
+  signOut: vi.fn(),
   fetchBoard: vi.fn(),
   fetchAIChatHistory: vi.fn(),
   clearAIChatHistory: vi.fn(),
@@ -28,7 +32,7 @@ vi.mock("@/lib/api", () => api);
 const getFirstColumn = () => screen.getAllByTestId(/column-/i)[0];
 
 const signIn = async (username = "user", password = "password") => {
-  await userEvent.type(screen.getByLabelText("Username"), username);
+  await userEvent.type(await screen.findByLabelText("Username"), username);
   await userEvent.type(screen.getByLabelText("Password"), password);
   await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
 };
@@ -45,6 +49,10 @@ describe("KanbanBoard", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    api.fetchCurrentUser.mockRejectedValue(new Error("Please sign in."));
+    api.signIn.mockImplementation(async (username: string) => username);
+    api.signUp.mockImplementation(async (username: string) => username);
+    api.signOut.mockResolvedValue(undefined);
     api.fetchBoard.mockResolvedValue(structuredClone(initialData));
     api.fetchAIChatHistory.mockResolvedValue([]);
     api.clearAIChatHistory.mockResolvedValue(undefined);
@@ -68,44 +76,101 @@ describe("KanbanBoard", () => {
     api.deleteCard.mockResolvedValue(undefined);
   });
 
-  it("rejects an incorrect username", async () => {
-    render(<KanbanBoard />);
-
-    await signIn("wrong", "password");
-
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Incorrect username or password."
+  it("shows the API error when sign-in fails", async () => {
+    api.signIn.mockRejectedValueOnce(
+      new Error("Incorrect username or password.")
     );
-    expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
-    expect(api.fetchBoard).not.toHaveBeenCalled();
-  });
-
-  it("rejects an incorrect password", async () => {
     render(<KanbanBoard />);
 
     await signIn("user", "wrong");
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(await screen.findByRole("alert")).toHaveTextContent(
       "Incorrect username or password."
     );
+    expect(api.signIn).toHaveBeenCalledWith("user", "wrong");
     expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
     expect(api.fetchBoard).not.toHaveBeenCalled();
   });
 
-  it("loads the board after signing in with the dummy credentials", async () => {
+  it("loads the board after signing in", async () => {
     render(<KanbanBoard />);
 
     expect(
-      screen.getByRole("heading", { name: "Sign in to Kanban Studio" })
+      await screen.findByRole("heading", { name: "Sign in to Kanban Studio" })
     ).toBeInTheDocument();
     expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
 
+    await signIn("  alice  ", "secret password");
+    await loadBoard();
+
+    expect(api.signIn).toHaveBeenCalledWith("alice", "secret password");
+    expect(screen.getByRole("heading", { name: "Kanban Studio" })).toBeInTheDocument();
+    expect(screen.getByText("alice")).toBeInTheDocument();
+    expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
+    expect(api.fetchBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores an existing session without asking to sign in", async () => {
+    api.fetchCurrentUser.mockResolvedValue("alice");
+    render(<KanbanBoard />);
+
+    await loadBoard();
+
+    expect(screen.getByText("alice")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
+    expect(api.signIn).not.toHaveBeenCalled();
+  });
+
+  it("creates an account and opens its board", async () => {
+    render(<KanbanBoard />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Create an account" })
+    );
+    expect(
+      screen.getByRole("heading", { name: "Create your Kanban Studio account" })
+    ).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Username"), "new-user");
+    await userEvent.type(screen.getByLabelText("Password"), "long password");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await loadBoard();
+
+    expect(api.signUp).toHaveBeenCalledWith("new-user", "long password");
+    expect(api.signIn).not.toHaveBeenCalled();
+    expect(screen.getByText("new-user")).toBeInTheDocument();
+  });
+
+  it("shows the API error when the username is taken", async () => {
+    api.signUp.mockRejectedValueOnce(
+      new Error("That username is already taken.")
+    );
+    render(<KanbanBoard />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Create an account" })
+    );
+    await userEvent.type(screen.getByLabelText("Username"), "alice");
+    await userEvent.type(screen.getByLabelText("Password"), "long password");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That username is already taken."
+    );
+    expect(api.fetchBoard).not.toHaveBeenCalled();
+  });
+
+  it("keeps the board and reports a failed sign-out", async () => {
+    api.signOut.mockRejectedValueOnce(new Error("API unavailable"));
+    render(<KanbanBoard />);
     await signIn();
     await loadBoard();
 
-    expect(screen.getByRole("heading", { name: "Kanban Studio" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByTestId("api-error")).toHaveTextContent(
+      "Could not sign out: API unavailable"
+    );
     expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
-    expect(api.fetchBoard).toHaveBeenCalledTimes(1);
   });
 
   it("loads saved chat history after signing in", async () => {
@@ -208,19 +273,26 @@ describe("KanbanBoard", () => {
     expect(screen.queryByText("Loading board...")).not.toBeInTheDocument();
   });
 
-  it("loads the board again after signing out and back in", async () => {
+  it("signs out through the API and loads the next user's board", async () => {
+    const nextBoard = structuredClone(initialData);
+    nextBoard.columns[0].title = "Bob backlog";
+    api.fetchBoard
+      .mockResolvedValueOnce(structuredClone(initialData))
+      .mockResolvedValueOnce(nextBoard);
     render(<KanbanBoard />);
-    await signIn();
+    await signIn("alice");
     await loadBoard();
 
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(api.signOut).toHaveBeenCalledTimes(1);
     expect(
-      screen.getByRole("heading", { name: "Sign in to Kanban Studio" })
+      await screen.findByRole("heading", { name: "Sign in to Kanban Studio" })
     ).toBeInTheDocument();
     expect(screen.queryByTestId(/column-/i)).not.toBeInTheDocument();
 
-    await signIn();
-    await loadBoard();
+    await signIn("bob");
+    expect(await screen.findByDisplayValue("Bob backlog")).toBeInTheDocument();
+    expect(screen.getByText("bob")).toBeInTheDocument();
     expect(api.fetchBoard).toHaveBeenCalledTimes(2);
   });
 

@@ -16,6 +16,7 @@ DATABASE_PATH = Path(
         str(Path(__file__).parent / "data" / "kanban.sqlite3"),
     )
 )
+SESSION_LIFETIME_DAYS = 7
 DEFAULT_COLUMN_TITLES = ("Backlog", "Discovery", "In Progress", "Review", "Done")
 DEMO_CARDS = (
     (
@@ -49,7 +50,14 @@ DEMO_CARDS = (
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
-    username TEXT NOT NULL UNIQUE
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS boards (
@@ -151,22 +159,41 @@ class BoardDatabase:
         finally:
             connection.close()
 
-    def initialize(self, seed_demo: bool = True) -> None:
-        is_new_database = not self.path.exists()
+    def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
             connection.executescript(SCHEMA)
-            if is_new_database and seed_demo:
-                self._seed_demo(connection)
+            user_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(users)")
+            }
+            if "password_hash" not in user_columns:
+                connection.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
 
-    def create_user(self, username: str) -> User:
-        user = User(id=str(uuid4()), username=username)
+    def create_user(self, username: str, password_hash: str) -> User | None:
+        """Create a user with a starter board, or claim a passwordless legacy
+        account with the same username. Return None if the username is taken."""
         with self._connection() as connection:
-            connection.execute(
-                "INSERT INTO users (id, username) VALUES (?, ?)",
-                (user.id, user.username),
-            )
-        return user
+            row = connection.execute(
+                "SELECT id, password_hash FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+            if row is None:
+                user_id = str(uuid4())
+                connection.execute(
+                    "INSERT INTO users (id, username, password_hash) "
+                    "VALUES (?, ?, ?)",
+                    (user_id, username, password_hash),
+                )
+                self._create_starter_board(connection, user_id)
+            elif row["password_hash"] is None:
+                user_id = row["id"]
+                connection.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (password_hash, user_id),
+                )
+            else:
+                return None
+            return User(id=user_id, username=username)
 
     def get_user_by_username(self, username: str) -> User | None:
         with self._connection() as connection:
@@ -175,24 +202,48 @@ class BoardDatabase:
             ).fetchone()
             return self._user_from_row(row)
 
-    def create_board(self, user_id: str) -> Board:
-        board_id = str(uuid4())
+    def get_user_with_password_hash(
+        self, username: str
+    ) -> tuple[User, str] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, username, password_hash FROM users "
+                "WHERE username = ? AND password_hash IS NOT NULL",
+                (username,),
+            ).fetchone()
+            if row is None:
+                return None
+            return User(id=row["id"], username=row["username"]), row["password_hash"]
+
+    def create_session(self, user_id: str, token_hash: str) -> None:
         with self._connection() as connection:
             connection.execute(
-                "INSERT INTO boards (id, user_id) VALUES (?, ?)",
-                (board_id, user_id),
+                "DELETE FROM sessions WHERE created_at <= datetime('now', ?)",
+                (f"-{SESSION_LIFETIME_DAYS} days",),
             )
-            for position, title in enumerate(DEFAULT_COLUMN_TITLES):
-                connection.execute(
-                    """
-                    INSERT INTO columns (id, board_id, title, position)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (str(uuid4()), board_id, title, position),
-                )
-            board = self._get_board(connection, board_id)
-            assert board is not None
-            return board
+            connection.execute(
+                "INSERT INTO sessions (token_hash, user_id) VALUES (?, ?)",
+                (token_hash, user_id),
+            )
+
+    def get_session_user(self, token_hash: str) -> User | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT users.id, users.username FROM sessions
+                JOIN users ON users.id = sessions.user_id
+                WHERE sessions.token_hash = ?
+                AND sessions.created_at > datetime('now', ?)
+                """,
+                (token_hash, f"-{SESSION_LIFETIME_DAYS} days"),
+            ).fetchone()
+            return self._user_from_row(row)
+
+    def delete_session(self, token_hash: str) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
+            )
 
     def get_board(self, board_id: str) -> Board | None:
         with self._connection() as connection:
@@ -594,12 +645,8 @@ class BoardDatabase:
         )
 
     @staticmethod
-    def _seed_demo(connection: sqlite3.Connection) -> None:
-        user_id = str(uuid4())
+    def _create_starter_board(connection: sqlite3.Connection, user_id: str) -> None:
         board_id = str(uuid4())
-        connection.execute(
-            "INSERT INTO users (id, username) VALUES (?, ?)", (user_id, "user")
-        )
         connection.execute(
             "INSERT INTO boards (id, user_id) VALUES (?, ?)", (board_id, user_id)
         )

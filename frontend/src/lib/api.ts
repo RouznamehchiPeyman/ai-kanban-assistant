@@ -1,7 +1,8 @@
 import type { BoardData, Card } from "@/lib/kanban";
 
-const BOARD_API = "/api/users/user/board";
-const AI_CHAT_API = "/api/users/user/ai/chat";
+const AUTH_API = "/api/auth";
+const BOARD_API = "/api/board";
+const AI_CHAT_API = "/api/ai/chat";
 
 export type ChatMessage = {
   role: "user" | "assistant";
@@ -26,6 +27,33 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
   }
 
   return response;
+}
+
+async function authenticate(
+  action: "login" | "signup",
+  username: string,
+  password: string
+): Promise<string> {
+  const response = await request(`${AUTH_API}/${action}`, {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+  return ((await response.json()) as { username: string }).username;
+}
+
+export const signIn = (username: string, password: string) =>
+  authenticate("login", username, password);
+
+export const signUp = (username: string, password: string) =>
+  authenticate("signup", username, password);
+
+export async function signOut(): Promise<void> {
+  await request(`${AUTH_API}/logout`, { method: "POST" });
+}
+
+export async function fetchCurrentUser(): Promise<string> {
+  const response = await request(`${AUTH_API}/me`);
+  return ((await response.json()) as { username: string }).username;
 }
 
 export async function fetchBoard(): Promise<BoardData> {

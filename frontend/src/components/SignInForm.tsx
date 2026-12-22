@@ -1,26 +1,39 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { signIn, signUp } from "@/lib/api";
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  USERNAME_MAX_LENGTH,
+  USERNAME_MIN_LENGTH,
+  USERNAME_PATTERN,
+} from "@/lib/limits";
 
 type SignInFormProps = {
-  onSignIn: () => void;
+  onSignIn: (username: string) => void;
 };
 
 export const SignInForm = ({ onSignIn }: SignInFormProps) => {
+  const [isSignUp, setIsSignUp] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
-    if (username !== "user" || password !== "password") {
-      setError("Incorrect username or password.");
-      return;
-    }
-
+    setIsSubmitting(true);
     setError("");
-    onSignIn();
+    try {
+      const authenticate = isSignUp ? signUp : signIn;
+      onSignIn(await authenticate(username.trim(), password));
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not sign in."
+      );
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -33,13 +46,15 @@ export const SignInForm = ({ onSignIn }: SignInFormProps) => {
           Single Board Kanban
         </p>
         <h1 className="mt-3 font-display text-3xl font-semibold text-[var(--navy-dark)]">
-          Sign in to Kanban Studio
+          {isSignUp ? "Create your Kanban Studio account" : "Sign in to Kanban Studio"}
         </h1>
         <p className="mt-3 text-sm leading-6 text-[var(--gray-text)]">
-          Sign in to open your project board.
+          {isSignUp
+            ? `Choose a username (${USERNAME_MIN_LENGTH}-${USERNAME_MAX_LENGTH} letters, numbers, dots, dashes, or underscores) and a password of at least ${PASSWORD_MIN_LENGTH} characters.`
+            : "Sign in to open your project board."}
         </p>
 
-        <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+        <form onSubmit={(event) => void handleSubmit(event)} className="mt-8 space-y-5">
           <div>
             <label
               htmlFor="username"
@@ -52,6 +67,9 @@ export const SignInForm = ({ onSignIn }: SignInFormProps) => {
               name="username"
               autoComplete="username"
               required
+              minLength={isSignUp ? USERNAME_MIN_LENGTH : undefined}
+              maxLength={USERNAME_MAX_LENGTH}
+              pattern={isSignUp ? USERNAME_PATTERN : undefined}
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               className="w-full rounded-xl border border-[var(--stroke)] bg-white px-4 py-3 text-sm text-[var(--navy-dark)] outline-none transition focus:border-[var(--primary-blue)]"
@@ -68,8 +86,10 @@ export const SignInForm = ({ onSignIn }: SignInFormProps) => {
               id="password"
               name="password"
               type="password"
-              autoComplete="current-password"
+              autoComplete={isSignUp ? "new-password" : "current-password"}
               required
+              minLength={isSignUp ? PASSWORD_MIN_LENGTH : undefined}
+              maxLength={PASSWORD_MAX_LENGTH}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               className="w-full rounded-xl border border-[var(--stroke)] bg-white px-4 py-3 text-sm text-[var(--navy-dark)] outline-none transition focus:border-[var(--primary-blue)]"
@@ -82,11 +102,22 @@ export const SignInForm = ({ onSignIn }: SignInFormProps) => {
           )}
           <button
             type="submit"
-            className="w-full rounded-full bg-[var(--secondary-purple)] px-5 py-3 text-sm font-semibold text-white transition hover:brightness-110"
+            disabled={isSubmitting}
+            className="w-full rounded-full bg-[var(--secondary-purple)] px-5 py-3 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
           >
-            Sign in
+            {isSignUp ? "Create account" : "Sign in"}
           </button>
         </form>
+        <button
+          type="button"
+          onClick={() => {
+            setIsSignUp((current) => !current);
+            setError("");
+          }}
+          className="mt-5 w-full text-sm font-semibold text-[var(--primary-blue)] hover:underline"
+        >
+          {isSignUp ? "I already have an account" : "Create an account"}
+        </button>
       </section>
     </main>
   );

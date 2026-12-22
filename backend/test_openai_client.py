@@ -7,14 +7,6 @@ from fastapi.testclient import TestClient
 from openai import APIError, APITimeoutError, omit
 
 import openai_client
-from app import app, database
-
-
-@pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    monkeypatch.setattr(database, "path", tmp_path / "kanban.sqlite3")
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 def _mock_openai_client(

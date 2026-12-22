@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import openai_client
-from app import app, database
+from app import database
 from database import AIChatMessage, DEFAULT_COLUMN_TITLES
 from limits import (
     CARD_DETAILS_MAX_LENGTH,
@@ -14,15 +14,6 @@ from limits import (
     CHAT_MESSAGE_MAX_LENGTH,
     COLUMN_TITLE_MAX_LENGTH,
 )
-
-
-@pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    monkeypatch.setattr(database, "path", tmp_path / "kanban.sqlite3")
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-test-only")
-    monkeypatch.delenv("OPENAI_MODEL", raising=False)
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 def _mock_openai(
@@ -70,10 +61,10 @@ def test_chat_sends_server_board_and_only_recent_history(
     mocked_client, _ = _mock_openai(
         monkeypatch, _structured_response("The board has five columns.")
     )
-    expected_board = client.get("/api/users/user/board").json()
+    expected_board = client.get("/api/board").json()
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Summarize my board."},
     )
 
@@ -149,7 +140,7 @@ def test_text_only_chat_saves_history_without_changing_the_board(
     _mock_openai(monkeypatch, _structured_response("The board is about delivery work."))
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "What is my board about?"},
     )
 
@@ -196,7 +187,7 @@ def test_ai_can_create_and_edit_cards_with_empty_details(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Add Fix login and rename the first card."},
     )
 
@@ -215,7 +206,7 @@ def test_long_ai_reply_is_accepted(
     _mock_openai(monkeypatch, _structured_response(long_reply))
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Explain my board in detail."},
     )
 
@@ -261,7 +252,7 @@ def test_chat_applies_all_supported_operations_atomically(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Update several items on my board."},
     )
 
@@ -318,7 +309,7 @@ def test_ai_create_targets_each_column_by_id(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": f"Create {title} in {target_column.title}."},
     )
 
@@ -367,7 +358,7 @@ def test_ai_move_targets_each_column_by_id(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={
             "message": f"Move {card.title} from {source_column.title} to "
             f"{target_column.title}."
@@ -415,7 +406,7 @@ def test_ai_move_into_empty_column_starts_at_zero(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": f"Move {moving_card.title} to Done."},
     )
 
@@ -445,7 +436,7 @@ def test_invalid_structured_output_is_rejected_without_changes(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Add a column."},
     )
 
@@ -490,7 +481,7 @@ def test_unknown_ids_reject_the_whole_update(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Change my board."},
     )
 
@@ -504,9 +495,11 @@ def test_rejects_card_ids_from_another_users_board(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user = database.get_user_by_username("user")
-    another_user = database.create_user("another")
+    another_user = database.create_user("another", "unused-hash")
     assert user is not None
-    another_board = database.create_board(another_user.id)
+    assert another_user is not None
+    another_board = database.get_board_for_user(another_user.id)
+    assert another_board is not None
     another_card = database.create_card(another_board.columns[0].id, "Private card")
     before = database.get_board_for_user(user.id)
     assert before is not None
@@ -519,7 +512,7 @@ def test_rejects_card_ids_from_another_users_board(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Delete the other user's card."},
     )
 
@@ -537,7 +530,7 @@ def test_chat_request_rejects_client_supplied_board(
     )
 
     response = client.post(
-        "/api/users/user/ai/chat",
+        "/api/ai/chat",
         json={"message": "Hello", "board": {"columns": [], "cards": {}}},
     )
 
@@ -555,7 +548,7 @@ def test_chat_history_endpoint_returns_saved_messages_without_openai(
     mocked_client = Mock()
     monkeypatch.setattr(openai_client, "AsyncOpenAI", mocked_client)
 
-    response = client.get("/api/users/user/ai/chat")
+    response = client.get("/api/ai/chat")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -567,19 +560,13 @@ def test_chat_history_endpoint_returns_saved_messages_without_openai(
     mocked_client.assert_not_called()
 
 
-def test_chat_history_endpoint_rejects_unknown_user(client: TestClient) -> None:
-    response = client.get("/api/users/missing/ai/chat")
-
-    assert response.status_code == 404
-
-
 def test_clear_chat_history_only_deletes_the_selected_users_messages(
     client: TestClient,
 ) -> None:
     user = database.get_user_by_username("user")
-    another_user = database.create_user("another")
+    another_user = database.create_user("another", "unused-hash")
     assert user is not None
-    another_board = database.create_board(another_user.id)
+    assert another_user is not None
     database.save_ai_chat_message(user.id, "user", "Clear my conversation.")
     database.save_ai_chat_message(user.id, "assistant", "Okay.")
     database.save_ai_chat_message(another_user.id, "user", "Keep my conversation.")
@@ -588,7 +575,7 @@ def test_clear_chat_history_only_deletes_the_selected_users_messages(
     assert user_board_before is not None
     assert another_board_before is not None
 
-    response = client.delete("/api/users/user/ai/chat/history")
+    response = client.delete("/api/ai/chat/history")
 
     assert response.status_code == 204
     assert database.get_ai_chat_history(user.id) == []
@@ -599,19 +586,13 @@ def test_clear_chat_history_only_deletes_the_selected_users_messages(
     assert database.get_board_for_user(another_user.id) == another_board_before
 
 
-def test_clear_chat_history_rejects_unknown_user(client: TestClient) -> None:
-    response = client.delete("/api/users/missing/ai/chat/history")
-
-    assert response.status_code == 404
-
-
 @pytest.mark.parametrize("message", ["   ", "m" * (CHAT_MESSAGE_MAX_LENGTH + 1)])
 def test_chat_rejects_blank_and_too_long_messages(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, message: str
 ) -> None:
     mocked_client, _ = _mock_openai(monkeypatch)
 
-    response = client.post("/api/users/user/ai/chat", json={"message": message})
+    response = client.post("/api/ai/chat", json={"message": message})
 
     assert response.status_code == 422
     mocked_client.responses.create.assert_not_called()
@@ -624,7 +605,7 @@ def test_chat_accepts_a_max_length_message_after_trimming(
     message = "m" * CHAT_MESSAGE_MAX_LENGTH
 
     response = client.post(
-        "/api/users/user/ai/chat", json={"message": f"  {message}  "}
+        "/api/ai/chat", json={"message": f"  {message}  "}
     )
 
     assert response.status_code == 200
@@ -663,7 +644,7 @@ def test_ai_operations_over_text_limits_are_rejected(
     _mock_openai(monkeypatch, _structured_response("Done.", [operation]))
 
     response = client.post(
-        "/api/users/user/ai/chat", json={"message": "Change my board."}
+        "/api/ai/chat", json={"message": "Change my board."}
     )
 
     assert response.status_code == 502

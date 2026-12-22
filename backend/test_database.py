@@ -7,30 +7,99 @@ from database import (
     BoardDatabase,
     DEFAULT_COLUMN_TITLES,
     InvalidBoardOperationError,
+    User,
 )
 
 
 @pytest.fixture
 def database(tmp_path):
     database = BoardDatabase(tmp_path / "nested" / "test.sqlite3")
-    database.initialize(seed_demo=False)
+    database.initialize()
     return database
 
 
-def test_initialize_seeds_demo_board_once_when_database_is_missing(tmp_path) -> None:
-    database = BoardDatabase(tmp_path / "nested" / "test.sqlite3")
+def _user_with_empty_board(database: BoardDatabase, username: str = "user") -> User:
+    user = database.create_user(username, "unused-hash")
+    assert user is not None
+    with database._connection() as connection:
+        connection.execute(
+            "DELETE FROM cards WHERE column_id IN (SELECT columns.id FROM columns "
+            "JOIN boards ON boards.id = columns.board_id WHERE boards.user_id = ?)",
+            (user.id,),
+        )
+    return user
+
+
+def test_initialize_creates_no_users(database) -> None:
+    with database._connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def test_initialize_migrates_a_legacy_database_and_keeps_its_board(
+    tmp_path,
+) -> None:
+    path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE);
+            CREATE TABLE boards (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+            );
+            INSERT INTO users (id, username) VALUES ('legacy-user', 'user');
+            INSERT INTO boards (id, user_id) VALUES ('legacy-board', 'legacy-user');
+            """
+        )
+    connection.close()
+    database = BoardDatabase(path)
 
     database.initialize()
-    user = database.get_user_by_username("user")
+    database.initialize()
+
+    assert database.get_user_with_password_hash("user") is None
+    claimed = database.create_user("user", "new-hash")
+    assert claimed == User(id="legacy-user", username="user")
+    assert database.get_user_with_password_hash("user") == (claimed, "new-hash")
+    board = database.get_board_for_user("legacy-user")
+    assert board is not None
+    assert board.id == "legacy-board"
+    assert database.create_user("user", "other-hash") is None
+
+
+def test_create_user_stores_the_hash_and_a_starter_board(database) -> None:
+    user = database.create_user("user", "stored-hash")
     assert user is not None
+
+    assert database.create_user("user", "another-hash") is None
+    assert database.get_user_with_password_hash("user") == (user, "stored-hash")
     board = database.get_board_for_user(user.id)
     assert board is not None
-    assert len(board.columns) == 5
     assert sum(len(column.cards) for column in board.columns) == 8
 
-    database.initialize()
-    assert database.get_user_by_username("user") == user
-    assert database.get_board_for_user(user.id) == board
+
+def test_sessions_resolve_users_until_deleted_or_expired(database) -> None:
+    user = database.create_user("user", "unused-hash")
+    assert user is not None
+
+    database.create_session(user.id, "live-token")
+    database.create_session(user.id, "old-token")
+    with database._connection() as connection:
+        connection.execute(
+            "UPDATE sessions SET created_at = datetime('now', '-8 days') "
+            "WHERE token_hash = 'old-token'"
+        )
+
+    assert database.get_session_user("live-token") == user
+    assert database.get_session_user("old-token") is None
+    assert database.get_session_user("unknown-token") is None
+    database.delete_session("live-token")
+    assert database.get_session_user("live-token") is None
+
+    database.create_session(user.id, "next-token")
+    with database._connection() as connection:
+        tokens = [row[0] for row in connection.execute("SELECT token_hash FROM sessions")]
+    assert tokens == ["next-token"]
 
 
 def test_initialize_creates_sqlite_schema(database) -> None:
@@ -43,7 +112,7 @@ def test_initialize_creates_sqlite_schema(database) -> None:
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )
         }
-        assert {"users", "boards", "columns", "cards"} <= tables
+        assert {"users", "sessions", "boards", "columns", "cards"} <= tables
 
         foreign_keys = connection.execute(
             "PRAGMA foreign_key_list(cards)"
@@ -54,11 +123,12 @@ def test_initialize_creates_sqlite_schema(database) -> None:
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
 
-def test_user_and_board_create_read_and_fixed_column_count(database) -> None:
-    user = database.create_user("user")
+def test_user_board_has_fixed_ordered_columns(database) -> None:
+    user = _user_with_empty_board(database)
     assert database.get_user_by_username(user.username) == user
 
-    board = database.create_board(user.id)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     loaded_board = database.get_board(board.id)
 
     assert loaded_board is not None
@@ -71,21 +141,19 @@ def test_user_and_board_create_read_and_fixed_column_count(database) -> None:
 
 
 def test_a_user_can_have_only_one_board(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
 
     with pytest.raises(sqlite3.IntegrityError):
-        database.create_board(user.id)
-
-    assert database.get_board(board.id) is not None
-
-    another_user = database.create_user("another-user")
-    assert database.create_board(another_user.id).user_id == another_user.id
+        with database._connection() as connection:
+            connection.execute(
+                "INSERT INTO boards (id, user_id) VALUES ('second', ?)", (user.id,)
+            )
 
 
 def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     column = board.columns[1]
 
     assert database.rename_column(board.id, column.id, "Research")
@@ -104,8 +172,9 @@ def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
 
 
 def test_card_create_read_update_delete_and_order(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     column = board.columns[0]
 
     first = database.create_card(column.id, "First", "Details")
@@ -134,8 +203,9 @@ def test_card_create_read_update_delete_and_order(database) -> None:
 
 
 def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     column = board.columns[0]
 
     card = database.create_card(column.id, "First card")
@@ -147,8 +217,9 @@ def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
 
 
 def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     source, target = board.columns[:2]
 
     first = database.create_card(source.id, "First")
@@ -196,8 +267,9 @@ def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
 def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
     database,
 ) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     source, target = board.columns[:2]
     moving = database.create_card(source.id, "Moving")
     remaining = database.create_card(source.id, "Remaining")
@@ -215,27 +287,28 @@ def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
 
 
 def test_board_and_user_delete_cascade(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     card = database.create_card(board.columns[0].id, "Delete with board")
     database.save_ai_chat_message(user.id, "user", "Remember this")
+    database.create_session(user.id, "token")
 
     with database._connection() as connection:
         connection.execute("DELETE FROM boards WHERE id = ?", (board.id,))
     assert database.get_board(board.id) is None
     assert database.get_card(card.id) is None
 
-    replacement = database.create_board(user.id)
     with database._connection() as connection:
         connection.execute("DELETE FROM users WHERE id = ?", (user.id,))
     assert database.get_user_by_username(user.username) is None
-    assert database.get_board(replacement.id) is None
     assert database.get_recent_ai_messages(user.id) == []
+    assert database.get_session_user("token") is None
 
 
 def test_ai_chat_history_is_per_user_and_limited_to_recent_messages(database) -> None:
-    user = database.create_user("user")
-    another_user = database.create_user("another")
+    user = _user_with_empty_board(database)
+    another_user = _user_with_empty_board(database, "another")
     for index in range(12):
         role = "user" if index % 2 == 0 else "assistant"
         database.save_ai_chat_message(user.id, role, f"message-{index}")
@@ -252,8 +325,9 @@ def test_ai_chat_history_is_per_user_and_limited_to_recent_messages(database) ->
 
 
 def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) -> None:
-    user = database.create_user("user")
-    board = database.create_board(user.id)
+    user = _user_with_empty_board(database)
+    board = database.get_board_for_user(user.id)
+    assert board is not None
     before = database.get_board(board.id)
     assert before is not None
     column = before.columns[0]
