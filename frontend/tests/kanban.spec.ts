@@ -162,9 +162,17 @@ test("keeps each user's board and chat private", async ({ browser }) => {
         )
       ).status()
     ).toBe(404);
-    expect(await (await bob.request.get("/api/ai/chat")).json()).toEqual({
-      messages: [],
-    });
+    expect(
+      await (await bob.request.get(`/api/boards/${bobBoard.id}/ai/chat`)).json()
+    ).toEqual({ messages: [] });
+    expect(
+      (await bob.request.get(`/api/boards/${aliceBoard.id}/ai/chat`)).status()
+    ).toBe(404);
+    expect(
+      (
+        await bob.request.delete(`/api/boards/${aliceBoard.id}/ai/chat/history`)
+      ).status()
+    ).toBe(404);
 
     await alice.goto("/");
     await expect(alice.getByText("Alice private card")).toBeVisible();
@@ -220,6 +228,64 @@ test("creates, renames, switches, and deletes boards", async ({ page }) => {
   await expect(deleteButton).toBeDisabled();
   const response = await page.request.get("/api/boards");
   expect(((await response.json()) as { boards: unknown[] }).boards).toHaveLength(1);
+});
+
+test("keeps a separate AI chat for each board", async ({ page }) => {
+  type Message = { role: "user" | "assistant"; content: string };
+  const chats = new Map<string, Message[]>();
+  const boardIdFrom = (url: string) => url.split("/api/boards/")[1].split("/")[0];
+
+  await page.route("**/api/boards/*/ai/chat", async (route) => {
+    const boardId = boardIdFrom(route.request().url());
+    const history = chats.get(boardId) ?? [];
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ messages: history }),
+      });
+      return;
+    }
+
+    const { message } = route.request().postDataJSON() as { message: string };
+    const reply = `Reply about ${message}`;
+    chats.set(boardId, [
+      ...history,
+      { role: "user", content: message },
+      { role: "assistant", content: reply },
+    ]);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ message: reply }),
+    });
+  });
+
+  await signUp(page);
+  await page.goto("/");
+  const chat = page.getByRole("complementary", { name: "AI chat" });
+  const boardSelect = page.getByLabel("Board", { exact: true });
+  await chat.getByLabel("Message").fill("the first board");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByText("Reply about the first board")).toBeVisible();
+
+  await page.getByRole("button", { name: "New board" }).click();
+  await expect(page.getByLabel("Board title")).toHaveValue("Untitled board");
+  await expect(chat.getByText("Your conversation will appear here.")).toBeVisible();
+  await chat.getByLabel("Message").fill("the second board");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByText("Reply about the second board")).toBeVisible();
+  await expect(chat.getByText("Reply about the first board")).toHaveCount(0);
+
+  await boardSelect.selectOption({ label: "My board" });
+  await expect(chat.getByText("Reply about the first board")).toBeVisible();
+  await expect(chat.getByText("Reply about the second board")).toHaveCount(0);
+
+  await page.reload();
+  await boardSelect.selectOption({ label: "Untitled board" });
+  await expect(chat.getByText("Reply about the second board")).toBeVisible();
+  await expect(chat.getByText("Reply about the first board")).toHaveCount(0);
+  expect(chats.size).toBe(2);
 });
 
 test("adds a card to a column", async ({ page }) => {
@@ -318,6 +384,11 @@ test("AI moves a card into an empty column and it persists after refresh", async
   await clearColumn(page, board, targetColumn);
 
   await page.route("**/api/boards/*/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.continue();
+      return;
+    }
+
     const moved = await page.request.patch(
       `/api/boards/${board.id}/cards/${cardId}/move`,
       { data: { columnId: targetColumn.id, position: 0 } }
@@ -560,20 +631,21 @@ test("AI chat layout adapts to mobile and desktop while keeping its composer vis
   let refreshedBoard: TestBoard | null = null;
   let submittedPayload: unknown;
 
-  await page.route("**/api/ai/chat", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        messages: Array.from({ length: 30 }, (_, index) => ({
-          role: index % 2 === 0 ? "user" : "assistant",
-          content: `History item ${index}`,
-        })),
-      }),
-    });
-  });
-
   await page.route("**/api/boards/*/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          messages: Array.from({ length: 30 }, (_, index) => ({
+            role: index % 2 === 0 ? "user" : "assistant",
+            content: `History item ${index}`,
+          })),
+        }),
+      });
+      return;
+    }
+
     submittedPayload = route.request().postDataJSON();
     await route.fulfill({
       status: 200,
@@ -754,15 +826,16 @@ test("clears chat history and keeps it empty after reload", async ({ page }) => 
   let messages: Array<{ role: "user" | "assistant"; content: string }> = [];
   let clearRequests = 0;
 
-  await page.route("**/api/ai/chat", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ messages }),
-    });
-  });
-
   await page.route("**/api/boards/*/ai/chat", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ messages }),
+      });
+      return;
+    }
+
     const { message } = route.request().postDataJSON() as { message: string };
     messages = [
       ...messages,
@@ -776,7 +849,7 @@ test("clears chat history and keeps it empty after reload", async ({ page }) => 
     });
   });
 
-  await page.route("**/api/ai/chat/history", async (route) => {
+  await page.route("**/api/boards/*/ai/chat/history", async (route) => {
     expect(route.request().method()).toBe("DELETE");
     clearRequests += 1;
     messages = [];

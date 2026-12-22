@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   clearAIChatHistory,
   fetchAIChatHistory,
@@ -27,10 +27,18 @@ export const AIChatSidebar = ({
   const [isSending, setIsSending] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
-    void fetchAIChatHistory()
+    void fetchAIChatHistory(boardId)
       .then((history) => {
         if (isMounted) {
           setMessages(history);
@@ -50,7 +58,7 @@ export const AIChatSidebar = ({
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [boardId]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -63,6 +71,10 @@ export const AIChatSidebar = ({
     setError(null);
     try {
       const response = await sendAIChatMessage(boardId, message);
+      // A reply for a board the user has left must not reload that board.
+      if (!isMountedRef.current) {
+        return;
+      }
       setMessages((current) => [
         ...current,
         { role: "user", content: message },
@@ -92,7 +104,7 @@ export const AIChatSidebar = ({
     setIsClearing(true);
     setError(null);
     try {
-      await clearAIChatHistory();
+      await clearAIChatHistory(boardId);
       setMessages([]);
     } catch (reason) {
       setError(`Could not clear chat: ${errorMessage(reason)}`);

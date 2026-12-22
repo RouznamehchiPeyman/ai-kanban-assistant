@@ -1,21 +1,28 @@
 """Run 15 live AI placement checks against the local app.
 
-Run from the repository root with ``python docs/evals/run_evals.py``.
-This sends real, potentially billable AI requests and appends them to chat
-history. Temporary evaluation cards are removed afterward.
-The script does not read or require the OpenAI API key.
+Run from the repository root with
+``python docs/evals/run_evals.py --username <your username>``.
+It asks for the password, signs in, and runs the checks on a temporary board
+that is deleted afterward with its cards and chat history. This sends real,
+potentially billable AI requests. The script does not read or require the
+OpenAI API key.
 """
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from getpass import getpass
+from http.cookiejar import CookieJar
 import json
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 from uuid import uuid4
+
+# Keeps the session cookie from sign-in for the later requests.
+OPENER = build_opener(HTTPCookieProcessor(CookieJar()))
 
 
 @dataclass(frozen=True)
@@ -42,7 +49,7 @@ def api_request(
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urlopen(request, timeout=120) as response:
+        with OPENER.open(request, timeout=120) as response:
             payload = response.read()
     except HTTPError as error:
         raise RuntimeError(f"{method} {path} failed with HTTP {error.code}.") from error
@@ -51,16 +58,12 @@ def api_request(
     return json.loads(payload) if payload else None
 
 
-def user_path(username: str) -> str:
-    return f"/api/users/{quote(username, safe='')}"
+def board_path(board_id: str) -> str:
+    return f"/api/boards/{quote(board_id, safe='')}"
 
 
-def read_board(base_url: str, username: str) -> dict[str, Any]:
-    board = api_request(base_url, f"{user_path(username)}/board")
-    columns = board.get("columns") if isinstance(board, dict) else None
-    if not isinstance(columns, list) or len(columns) != 5:
-        raise RuntimeError("The user's board must contain its five fixed columns.")
-    return board
+def read_board(base_url: str, board_id: str) -> dict[str, Any]:
+    return api_request(base_url, board_path(board_id))
 
 
 def card_states(board: dict[str, Any]) -> dict[str, tuple[str, str, str]]:
@@ -74,15 +77,6 @@ def card_states(board: dict[str, Any]) -> dict[str, tuple[str, str, str]]:
                 column["id"],
             )
     return states
-
-
-def board_signature(board: dict[str, Any]) -> tuple[Any, ...]:
-    columns = tuple(
-        (column["id"], column["title"], tuple(column["cardIds"]))
-        for column in board["columns"]
-    )
-    cards = tuple(sorted(card_states(board).items()))
-    return columns, cards
 
 
 def build_cases(
@@ -144,24 +138,22 @@ def build_cases(
 
 def evaluate_case(
     base_url: str,
-    username: str,
+    board_id: str,
     case: EvalCase,
-    created_card_ids: set[str],
 ) -> tuple[bool, str]:
-    before = card_states(read_board(base_url, username))
+    before = card_states(read_board(base_url, board_id))
     api_request(
         base_url,
-        f"{user_path(username)}/ai/chat",
+        f"{board_path(board_id)}/ai/chat",
         "POST",
         {"message": case.prompt},
     )
-    after_board = read_board(base_url, username)
+    after_board = read_board(base_url, board_id)
     after = card_states(after_board)
     column_titles = {
         column["id"]: column["title"] for column in after_board["columns"]
     }
     new_ids = set(after) - set(before)
-    created_card_ids.update(new_ids)
     removed_ids = set(before) - set(after)
     changed_existing_ids = {
         card_id
@@ -214,97 +206,62 @@ def evaluate_case(
     return passed, f"expected {case.column_title}; actual {actual}{extra}"
 
 
-def cleanup(
-    base_url: str,
-    username: str,
-    prefix: str,
-    fixture_card_ids: set[str],
-    created_card_ids: set[str],
-) -> None:
-    board = read_board(base_url, username)
-    cards = board["cards"]
-
-    for card_id, card in cards.items():
-        if (
-            card_id in fixture_card_ids
-            or card_id in created_card_ids
-            or card["title"].startswith(prefix)
-        ):
-            api_request(
-                base_url,
-                f"{user_path(username)}/board/cards/{quote(card_id, safe='')}",
-                "DELETE",
-            )
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
-    parser.add_argument("--username", default="user")
+    parser.add_argument("--username", required=True)
     arguments = parser.parse_args()
+    base_url = arguments.base_url
 
-    baseline = read_board(arguments.base_url, arguments.username)
-    columns = baseline["columns"]
-    if len(columns) != 5:
-        raise RuntimeError("The user's board must contain its five fixed columns.")
+    api_request(
+        base_url,
+        "/api/auth/login",
+        "POST",
+        {"username": arguments.username, "password": getpass("Password: ")},
+    )
     print(
-        "This runs 15 live AI requests and adds them to chat history. "
-        "Temporary test cards will be cleaned up."
+        "This creates a temporary board, runs 15 live AI requests on it, and "
+        "then deletes the board."
     )
     if input("Continue? [y/N] ").strip().lower() != "y":
         return 1
 
     prefix = f"ai-eval-{uuid4().hex[:8]}"
-    fixture_card_ids: set[str] = set()
-    fixture_ids: list[str] = []
-    created_card_ids: set[str] = set()
+    board_id = api_request(base_url, "/api/boards", "POST", {"title": prefix})["id"]
+    passed_count = 0
     try:
+        columns = read_board(base_url, board_id)["columns"]
+        fixture_ids: list[str] = []
         for index in range(len(columns)):
             source_column = columns[(index + 1) % len(columns)]
-            title = f"{prefix}-move-{index + 1}"
             card = api_request(
-                arguments.base_url,
-                f"{user_path(arguments.username)}/board/columns/"
+                base_url,
+                f"{board_path(board_id)}/columns/"
                 f"{quote(source_column['id'], safe='')}/cards",
                 "POST",
-                {"title": title, "details": "Temporary AI placement evaluation card."},
+                {
+                    "title": f"{prefix}-move-{index + 1}",
+                    "details": "Temporary AI placement evaluation card.",
+                },
             )
-            fixture_card_ids.add(card["id"])
             fixture_ids.append(card["id"])
-            after_create = read_board(arguments.base_url, arguments.username)
-            columns = after_create["columns"]
 
         cases = build_cases(prefix, columns, fixture_ids)
         if len(cases) != 15:
             raise RuntimeError("The evaluation must contain exactly 15 commands.")
 
-        passed_count = 0
         for index, case in enumerate(cases, start=1):
-            passed, result = evaluate_case(
-                arguments.base_url,
-                arguments.username,
-                case,
-                created_card_ids,
-            )
+            passed, result = evaluate_case(base_url, board_id, case)
             print(
                 f"{'PASS' if passed else 'FAIL'} {index:02}/15 "
                 f"[{case.kind}] {case.prompt}\n  {result}"
             )
             passed_count += int(passed)
     finally:
-        cleanup(
-            arguments.base_url,
-            arguments.username,
-            prefix,
-            fixture_card_ids,
-            created_card_ids,
-        )
+        api_request(base_url, board_path(board_id), "DELETE")
 
-    restored_board = read_board(arguments.base_url, arguments.username)
-    restored = board_signature(restored_board) == board_signature(baseline)
     print(f"\nAccuracy: {passed_count}/15 ({passed_count / 15:.0%})")
-    print(f"Board restored: {'yes' if restored else 'no; inspect unexpected changes'}")
-    return 0 if passed_count == 15 and restored else 1
+    return 0 if passed_count == 15 else 1
 
 
 if __name__ == "__main__":

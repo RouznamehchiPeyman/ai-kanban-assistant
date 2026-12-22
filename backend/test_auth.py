@@ -145,9 +145,9 @@ def test_expired_session_is_rejected(client: TestClient) -> None:
         ("PATCH", "/api/boards/any/cards/any/move", {"columnId": "any"}),
         ("DELETE", "/api/boards/any/cards/any", None),
         ("GET", "/api/ai/check", None),
-        ("GET", "/api/ai/chat", None),
+        ("GET", "/api/boards/any/ai/chat", None),
         ("POST", "/api/boards/any/ai/chat", {"message": "Hello"}),
-        ("DELETE", "/api/ai/chat/history", None),
+        ("DELETE", "/api/boards/any/ai/chat/history", None),
     ],
 )
 def test_protected_routes_require_a_session(
@@ -196,11 +196,16 @@ def test_ai_chat_history_is_private_to_each_user(
     ).status_code == 200
 
     assert _sign_up(anonymous_client, "bob").status_code == 201
-    assert anonymous_client.get("/api/ai/chat").json() == {"messages": []}
-    assert anonymous_client.delete("/api/ai/chat/history").status_code == 204
+    bob_board_id = anonymous_client.get("/api/boards").json()["boards"][0]["id"]
+    assert anonymous_client.get(f"/api/boards/{bob_board_id}/ai/chat").json() == {
+        "messages": []
+    }
+    alice_chat = f"/api/boards/{board_id}/ai/chat"
+    assert anonymous_client.get(alice_chat).status_code == 404
+    assert anonymous_client.delete(f"{alice_chat}/history").status_code == 404
 
     assert _log_in(anonymous_client, "alice").status_code == 200
-    assert anonymous_client.get("/api/ai/chat").json() == {
+    assert anonymous_client.get(alice_chat).json() == {
         "messages": [
             {"role": "user", "content": "Hello"},
             {"role": "assistant", "content": "Hi Alice."},

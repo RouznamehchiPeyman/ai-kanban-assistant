@@ -352,7 +352,7 @@ async def chat_with_board(
 ) -> dict[str, object]:
     board = _user_board(user, board_id)
 
-    history = database.get_recent_ai_messages(user.id, limit=10)
+    history = database.get_recent_ai_messages(board.id, limit=10)
     try:
         completion = await generate_board_chat_response(
             _board_json(board),
@@ -391,9 +391,11 @@ async def chat_with_board(
     }
 
 
-@app.get("/api/ai/chat")
-def read_ai_chat_history(user: CurrentUser) -> dict[str, list[dict[str, str]]]:
-    messages = database.get_ai_chat_history(user.id)
+@app.get("/api/boards/{board_id}/ai/chat")
+def read_ai_chat_history(
+    user: CurrentUser, board_id: str
+) -> dict[str, list[dict[str, str]]]:
+    messages = database.get_ai_chat_history(_user_board(user, board_id).id)
     return {
         "messages": [
             {"role": message.role, "content": message.content}
@@ -403,11 +405,11 @@ def read_ai_chat_history(user: CurrentUser) -> dict[str, list[dict[str, str]]]:
 
 
 @app.delete(
-    "/api/ai/chat/history",
+    "/api/boards/{board_id}/ai/chat/history",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def clear_ai_chat_history(user: CurrentUser) -> Response:
-    database.clear_ai_chat_history(user.id)
+def clear_ai_chat_history(user: CurrentUser, board_id: str) -> Response:
+    database.clear_ai_chat_history(_user_board(user, board_id).id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -89,14 +89,14 @@ CREATE TABLE IF NOT EXISTS cards (
 
 CREATE TABLE IF NOT EXISTS ai_chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     content TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user_id_id
-ON ai_chat_messages(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_board_id_id
+ON ai_chat_messages(board_id, id);
 """
 
 # Databases from before multiple boards have one untitled board per user, kept
@@ -115,6 +115,31 @@ INSERT INTO boards_migrated (id, user_id, title)
 SELECT id, user_id, '{DEFAULT_BOARD_TITLE}' FROM boards ORDER BY rowid;
 DROP TABLE boards;
 ALTER TABLE boards_migrated RENAME TO boards;
+COMMIT;
+"""
+
+# Chat history used to belong to a user rather than a board. Each user's
+# messages move to their first board, which is the board they had before
+# multiple boards existed.
+CHAT_MESSAGES_MIGRATION = """
+BEGIN;
+CREATE TABLE ai_chat_messages_migrated (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO ai_chat_messages_migrated (id, board_id, role, content, created_at)
+SELECT id, (
+    SELECT boards.id FROM boards WHERE boards.user_id = ai_chat_messages.user_id
+    ORDER BY boards.created_at, boards.rowid LIMIT 1
+), role, content, created_at
+FROM ai_chat_messages
+WHERE EXISTS (SELECT 1 FROM boards WHERE boards.user_id = ai_chat_messages.user_id)
+ORDER BY id;
+DROP TABLE ai_chat_messages;
+ALTER TABLE ai_chat_messages_migrated RENAME TO ai_chat_messages;
 COMMIT;
 """
 
@@ -200,6 +225,12 @@ class BoardDatabase:
                 connection.execute("PRAGMA foreign_keys = OFF")
                 connection.executescript(BOARDS_MIGRATION)
                 connection.execute("PRAGMA foreign_keys = ON")
+            chat_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(ai_chat_messages)")
+            }
+            if chat_columns and "board_id" not in chat_columns:
+                connection.executescript(CHAT_MESSAGES_MIGRATION)
             connection.executescript(SCHEMA)
             user_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(users)")
@@ -506,43 +537,43 @@ class BoardDatabase:
             return self._card_from_row(row)
 
     def get_recent_ai_messages(
-        self, user_id: str, limit: int = 10
+        self, board_id: str, limit: int = 10
     ) -> list[AIChatMessage]:
         with self._connection() as connection:
             rows = connection.execute(
                 """
                 SELECT role, content FROM ai_chat_messages
-                WHERE user_id = ?
+                WHERE board_id = ?
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (user_id, limit),
+                (board_id, limit),
             ).fetchall()
             return [
                 AIChatMessage(role=row["role"], content=row["content"])
                 for row in reversed(rows)
             ]
 
-    def get_ai_chat_history(self, user_id: str) -> list[AIChatMessage]:
+    def get_ai_chat_history(self, board_id: str) -> list[AIChatMessage]:
         with self._connection() as connection:
             rows = connection.execute(
                 """
                 SELECT role, content FROM ai_chat_messages
-                WHERE user_id = ?
+                WHERE board_id = ?
                 ORDER BY id
                 """,
-                (user_id,),
+                (board_id,),
             ).fetchall()
             return [
                 AIChatMessage(role=row["role"], content=row["content"])
                 for row in rows
             ]
 
-    def clear_ai_chat_history(self, user_id: str) -> None:
+    def clear_ai_chat_history(self, board_id: str) -> None:
         with self._connection() as connection:
             connection.execute(
-                "DELETE FROM ai_chat_messages WHERE user_id = ?",
-                (user_id,),
+                "DELETE FROM ai_chat_messages WHERE board_id = ?",
+                (board_id,),
             )
 
     def apply_ai_chat_result(
@@ -609,10 +640,10 @@ class BoardDatabase:
                     )
 
             self.save_ai_chat_message(
-                user_id, "user", user_message, connection=connection
+                board_id, "user", user_message, connection=connection
             )
             self.save_ai_chat_message(
-                user_id, "assistant", assistant_message, connection=connection
+                board_id, "assistant", assistant_message, connection=connection
             )
             board = self._get_board(connection, board_id)
             if board is None:
@@ -621,7 +652,7 @@ class BoardDatabase:
 
     def save_ai_chat_message(
         self,
-        user_id: str,
+        board_id: str,
         role: str,
         content: str,
         *,
@@ -630,10 +661,10 @@ class BoardDatabase:
         with self._connection(connection) as connection:
             connection.execute(
                 """
-                INSERT INTO ai_chat_messages (user_id, role, content)
+                INSERT INTO ai_chat_messages (board_id, role, content)
                 VALUES (?, ?, ?)
                 """,
-                (user_id, role, content),
+                (board_id, role, content),
             )
 
     def _require_board_card(

@@ -196,6 +196,7 @@ describe("KanbanBoard", () => {
     expect(await screen.findByText("There are two cards.")).toBeInTheDocument();
     expect(screen.getByText("What is in my backlog?")).toBeInTheDocument();
     expect(api.fetchAIChatHistory).toHaveBeenCalledTimes(1);
+    expect(api.fetchAIChatHistory).toHaveBeenCalledWith("board-1");
   });
 
   it("confirms before clearing chat and keeps it empty after reopening", async () => {
@@ -236,6 +237,7 @@ describe("KanbanBoard", () => {
     await userEvent.click(clearButton);
     await loadChat();
     expect(api.clearAIChatHistory).toHaveBeenCalledTimes(1);
+    expect(api.clearAIChatHistory).toHaveBeenCalledWith("board-1");
     expect(clearButton).toBeDisabled();
     expect(screen.queryByText("Help me.")).not.toBeInTheDocument();
 
@@ -674,6 +676,60 @@ describe("KanbanBoard", () => {
       await screen.findByText("I can help with that.");
       expect(api.sendAIChatMessage).toHaveBeenCalledWith("board-2", "Help.");
       expect(api.fetchBoard).toHaveBeenLastCalledWith("board-2");
+    });
+
+    it("shows and clears only the selected board's chat", async () => {
+      api.fetchAIChatHistory.mockImplementation(async (boardId: string) => [
+        { role: "user", content: `Question about ${boardId}` },
+      ]);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<KanbanBoard />);
+      await signIn();
+      expect(await screen.findByText("Question about board-1")).toBeInTheDocument();
+
+      await userEvent.selectOptions(
+        await screen.findByLabelText("Board"),
+        "board-2"
+      );
+
+      expect(await screen.findByText("Question about board-2")).toBeInTheDocument();
+      expect(screen.queryByText("Question about board-1")).not.toBeInTheDocument();
+      expect(api.fetchAIChatHistory).toHaveBeenLastCalledWith("board-2");
+
+      await userEvent.click(screen.getByRole("button", { name: "Clear chat" }));
+      await loadChat();
+      expect(api.clearAIChatHistory).toHaveBeenCalledWith("board-2");
+      confirm.mockRestore();
+    });
+
+    it("ignores an AI reply for a board the user has left", async () => {
+      let resolveChat!: (response: { message: string }) => void;
+      api.sendAIChatMessage.mockReturnValue(
+        new Promise<{ message: string }>((resolve) => {
+          resolveChat = resolve;
+        })
+      );
+      render(<KanbanBoard />);
+      await signIn();
+      await loadBoard();
+      await loadChat();
+
+      await userEvent.type(screen.getByLabelText("Message"), "Change board one.");
+      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      await screen.findByText("Thinking...");
+      await userEvent.selectOptions(screen.getByLabelText("Board"), "board-2");
+      expect(await screen.findByDisplayValue("Launch Backlog")).toBeInTheDocument();
+      await loadChat();
+      const boardReads = api.fetchBoard.mock.calls.length;
+
+      resolveChat({ message: "Board one changed." });
+
+      await waitFor(() =>
+        expect(screen.getByLabelText("Board")).toHaveValue("board-2")
+      );
+      expect(screen.queryByText("Board one changed.")).not.toBeInTheDocument();
+      expect(screen.getByDisplayValue("Launch Backlog")).toBeInTheDocument();
+      expect(api.fetchBoard).toHaveBeenCalledTimes(boardReads);
     });
 
     it("creates a board and opens it", async () => {

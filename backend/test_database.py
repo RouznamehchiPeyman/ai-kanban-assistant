@@ -205,7 +205,7 @@ def test_initialize_migrates_single_board_schema_without_losing_data(
         "Backlog", "Doing", "Review", "QA", "Done"
     ]
     assert [card.title for card in board.columns[0].cards] == ["Keep me"]
-    assert [message.content for message in database.get_ai_chat_history("u1")] == ["Hi"]
+    assert [message.content for message in database.get_ai_chat_history("b1")] == ["Hi"]
     with database._connection() as connection:
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
@@ -216,6 +216,69 @@ def test_initialize_migrates_single_board_schema_without_losing_data(
         connection.execute("DELETE FROM users WHERE id = 'u1'")
     assert database.get_board("b1") is None
     assert database.get_card("k1") is None
+
+
+def test_initialize_moves_user_chat_history_to_each_users_first_board(
+    tmp_path,
+) -> None:
+    path = tmp_path / "user-chat.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT
+            );
+            CREATE TABLE boards (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE ai_chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO users VALUES ('u1', 'alice', 'hash'), ('u2', 'bob', 'hash'),
+                ('u3', 'no-board', 'hash');
+            INSERT INTO boards (id, user_id, title, created_at) VALUES
+                ('alice-new', 'u1', 'Newer', '2026-12-02 00:00:00'),
+                ('alice-old', 'u1', 'Older', '2026-12-01 00:00:00'),
+                ('bob-board', 'u2', 'Bob', '2026-12-01 00:00:00');
+            INSERT INTO ai_chat_messages (user_id, role, content) VALUES
+                ('u1', 'user', 'Alice asks'), ('u2', 'user', 'Bob asks'),
+                ('u1', 'assistant', 'Alice answer'), ('u3', 'user', 'Orphan');
+            """
+        )
+    connection.close()
+    database = BoardDatabase(path)
+
+    database.initialize()
+
+    assert [m.content for m in database.get_ai_chat_history("alice-old")] == [
+        "Alice asks",
+        "Alice answer",
+    ]
+    assert database.get_ai_chat_history("alice-new") == []
+    assert [m.content for m in database.get_ai_chat_history("bob-board")] == [
+        "Bob asks"
+    ]
+    with database._connection() as connection:
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(ai_chat_messages)")
+        }
+        assert "user_id" not in columns
+        assert connection.execute(
+            "SELECT COUNT(*) FROM ai_chat_messages"
+        ).fetchone()[0] == 3
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    database.save_ai_chat_message("alice-new", "user", "New message")
+    assert [m.content for m in database.get_ai_chat_history("alice-new")] == [
+        "New message"
+    ]
 
 
 def test_users_create_list_rename_and_delete_their_boards(database) -> None:
@@ -394,29 +457,35 @@ def test_board_and_user_delete_cascade(database) -> None:
     board = _first_board(database, user.id)
     assert board is not None
     card = database.create_card(board.columns[0].id, "Delete with board")
-    database.save_ai_chat_message(user.id, "user", "Remember this")
+    database.save_ai_chat_message(board.id, "user", "Remember this")
     database.create_session(user.id, "token")
 
     with database._connection() as connection:
         connection.execute("DELETE FROM boards WHERE id = ?", (board.id,))
     assert database.get_board(board.id) is None
     assert database.get_card(card.id) is None
+    assert database.get_recent_ai_messages(board.id) == []
 
     with database._connection() as connection:
         connection.execute("DELETE FROM users WHERE id = ?", (user.id,))
     assert database.get_user_by_username(user.username) is None
-    assert database.get_recent_ai_messages(user.id) == []
     assert database.get_session_user("token") is None
 
 
-def test_ai_chat_history_is_per_user_and_limited_to_recent_messages(database) -> None:
+def test_ai_chat_history_is_per_board_and_limited_to_recent_messages(
+    database,
+) -> None:
     user = _user_with_empty_board(database)
-    another_user = _user_with_empty_board(database, "another")
+    board = _first_board(database, user.id)
+    second_board = database.create_board(user.id, "Second")
+    another_board = _first_board(
+        database, _user_with_empty_board(database, "another").id
+    )
     for index in range(12):
         role = "user" if index % 2 == 0 else "assistant"
-        database.save_ai_chat_message(user.id, role, f"message-{index}")
+        database.save_ai_chat_message(board.id, role, f"message-{index}")
 
-    recent = database.get_recent_ai_messages(user.id)
+    recent = database.get_recent_ai_messages(board.id)
 
     assert [message.content for message in recent] == [
         f"message-{index}" for index in range(2, 12)
@@ -424,7 +493,11 @@ def test_ai_chat_history_is_per_user_and_limited_to_recent_messages(database) ->
     assert [message.role for message in recent] == [
         "user" if index % 2 == 0 else "assistant" for index in range(2, 12)
     ]
-    assert database.get_recent_ai_messages(another_user.id) == []
+    assert database.get_recent_ai_messages(second_board.id) == []
+    assert database.get_recent_ai_messages(another_board.id) == []
+
+    database.delete_board(user.id, second_board.id)
+    assert len(database.get_ai_chat_history(board.id)) == 12
 
 
 def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) -> None:
@@ -445,4 +518,4 @@ def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) 
         )
 
     assert database.get_board(board.id) == before
-    assert database.get_recent_ai_messages(user.id) == []
+    assert database.get_recent_ai_messages(board.id) == []

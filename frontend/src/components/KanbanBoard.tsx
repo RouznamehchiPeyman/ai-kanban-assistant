@@ -519,6 +519,7 @@ export const KanbanBoard = () => {
             </DndContext>
           </div>
           <AIChatSidebar
+            key={board.id}
             boardId={board.id}
             onBoardUpdate={() => loadBoard(board.id)}
           />

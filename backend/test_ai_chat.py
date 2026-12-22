@@ -58,7 +58,9 @@ def test_chat_sends_server_board_and_only_recent_history(
     assert user is not None
     for index in range(12):
         role = "user" if index % 2 == 0 else "assistant"
-        database.save_ai_chat_message(user.id, role, f"history-{index}")
+        database.save_ai_chat_message(
+            first_board(user.id).id, role, f"history-{index}"
+        )
     mocked_client, _ = _mock_openai(
         monkeypatch, _structured_response("The board has five columns.")
     )
@@ -149,7 +151,7 @@ def test_text_only_chat_saves_history_without_changing_the_board(
     assert response.status_code == 200
     assert response.json()["message"] == "The board is about delivery work."
     assert after == before
-    assert database.get_recent_ai_messages(user.id) == [
+    assert database.get_recent_ai_messages(first_board(user.id).id) == [
         AIChatMessage(role="user", content="What is my board about?"),
         AIChatMessage(
             role="assistant", content="The board is about delivery work."
@@ -274,7 +276,7 @@ def test_chat_applies_all_supported_operations_atomically(
         for column in result.columns
     )
     assert [
-        message.content for message in database.get_recent_ai_messages(user.id)
+        message.content for message in database.get_recent_ai_messages(first_board(user.id).id)
     ] == ["Update several items on my board.", "I updated several cards."]
 
 
@@ -444,7 +446,7 @@ def test_invalid_structured_output_is_rejected_without_changes(
     assert response.status_code == 502
     assert "invalid response" in response.json()["detail"]
     assert first_board(user.id) == before
-    assert database.get_recent_ai_messages(user.id) == []
+    assert database.get_recent_ai_messages(first_board(user.id).id) == []
 
 
 @pytest.mark.parametrize("invalid_id", ["card", "column"])
@@ -489,7 +491,7 @@ def test_unknown_ids_reject_the_whole_update(
     assert response.status_code == 502
     assert "no changes were applied" in response.json()["detail"].lower()
     assert first_board(user.id) == before
-    assert database.get_recent_ai_messages(user.id) == []
+    assert database.get_recent_ai_messages(first_board(user.id).id) == []
 
 
 def test_rejects_card_ids_from_another_users_board(
@@ -540,16 +542,17 @@ def test_chat_request_rejects_client_supplied_board(
 
 
 def test_chat_history_endpoint_returns_saved_messages_without_openai(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
 ) -> None:
     user = database.get_user_by_username("user")
     assert user is not None
-    database.save_ai_chat_message(user.id, "user", "What is in my backlog?")
-    database.save_ai_chat_message(user.id, "assistant", "There are two cards.")
+    board_id = first_board(user.id).id
+    database.save_ai_chat_message(board_id, "user", "What is in my backlog?")
+    database.save_ai_chat_message(board_id, "assistant", "There are two cards.")
     mocked_client = Mock()
     monkeypatch.setattr(openai_client, "AsyncOpenAI", mocked_client)
 
-    response = client.get("/api/ai/chat")
+    response = client.get(f"{board_url}/ai/chat")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -561,27 +564,30 @@ def test_chat_history_endpoint_returns_saved_messages_without_openai(
     mocked_client.assert_not_called()
 
 
-def test_clear_chat_history_only_deletes_the_selected_users_messages(
-    client: TestClient,
+def test_clear_chat_history_only_deletes_the_selected_boards_messages(
+    client: TestClient, board_url: str
 ) -> None:
     user = database.get_user_by_username("user")
     another_user = database.create_user("another", "unused-hash")
     assert user is not None
     assert another_user is not None
-    database.save_ai_chat_message(user.id, "user", "Clear my conversation.")
-    database.save_ai_chat_message(user.id, "assistant", "Okay.")
-    database.save_ai_chat_message(another_user.id, "user", "Keep my conversation.")
     user_board_before = first_board(user.id)
+    second_board = database.create_board(user.id, "Second")
     another_board_before = first_board(another_user.id)
-    assert user_board_before is not None
-    assert another_board_before is not None
+    database.save_ai_chat_message(user_board_before.id, "user", "Clear this.")
+    database.save_ai_chat_message(user_board_before.id, "assistant", "Okay.")
+    database.save_ai_chat_message(second_board.id, "user", "Keep my board chat.")
+    database.save_ai_chat_message(another_board_before.id, "user", "Keep mine.")
 
-    response = client.delete("/api/ai/chat/history")
+    response = client.delete(f"{board_url}/ai/chat/history")
 
     assert response.status_code == 204
-    assert database.get_ai_chat_history(user.id) == []
-    assert database.get_ai_chat_history(another_user.id) == [
-        AIChatMessage(role="user", content="Keep my conversation.")
+    assert database.get_ai_chat_history(user_board_before.id) == []
+    assert database.get_ai_chat_history(second_board.id) == [
+        AIChatMessage(role="user", content="Keep my board chat.")
+    ]
+    assert database.get_ai_chat_history(another_board_before.id) == [
+        AIChatMessage(role="user", content="Keep mine.")
     ]
     assert first_board(user.id) == user_board_before
     assert first_board(another_user.id) == another_board_before
@@ -612,7 +618,7 @@ def test_chat_accepts_a_max_length_message_after_trimming(
     assert response.status_code == 200
     user = database.get_user_by_username("user")
     assert user is not None
-    assert database.get_recent_ai_messages(user.id)[0].content == message
+    assert database.get_recent_ai_messages(first_board(user.id).id)[0].content == message
 
 
 @pytest.mark.parametrize(
@@ -713,3 +719,56 @@ def test_chat_on_another_users_board_never_calls_openai(
 
     assert response.status_code == 404
     mocked_client.responses.create.assert_not_called()
+
+
+def test_each_board_keeps_its_own_chat_history_and_ai_context(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+) -> None:
+    second_id = client.post("/api/boards", json={"title": "Second"}).json()["id"]
+    second_url = f"/api/boards/{second_id}"
+    mocked_client, _ = _mock_openai(
+        monkeypatch,
+        _structured_response("First board reply."),
+        _structured_response("Second board reply."),
+        _structured_response("First board again."),
+    )
+
+    assert client.post(
+        f"{board_url}/ai/chat", json={"message": "About the first board"}
+    ).status_code == 200
+    assert client.post(
+        f"{second_url}/ai/chat", json={"message": "About the second board"}
+    ).status_code == 200
+    assert client.post(
+        f"{board_url}/ai/chat", json={"message": "First board follow-up"}
+    ).status_code == 200
+
+    payloads = [
+        json.loads(call.kwargs["input"])
+        for call in mocked_client.responses.create.call_args_list
+    ]
+    assert payloads[1]["board"]["title"] == "Second"
+    assert payloads[1]["conversation_history"] == []
+    assert payloads[2]["conversation_history"] == [
+        {"role": "user", "content": "About the first board"},
+        {"role": "assistant", "content": "First board reply."},
+    ]
+    assert client.get(f"{second_url}/ai/chat").json() == {
+        "messages": [
+            {"role": "user", "content": "About the second board"},
+            {"role": "assistant", "content": "Second board reply."},
+        ]
+    }
+    assert [
+        message["content"]
+        for message in client.get(f"{board_url}/ai/chat").json()["messages"]
+    ] == [
+        "About the first board",
+        "First board reply.",
+        "First board follow-up",
+        "First board again.",
+    ]
+
+    assert client.delete(second_url).status_code == 204
+    assert client.get(f"{second_url}/ai/chat").status_code == 404
+    assert len(client.get(f"{board_url}/ai/chat").json()["messages"]) == 4

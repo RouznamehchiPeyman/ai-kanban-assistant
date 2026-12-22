@@ -2,7 +2,6 @@ import type { BoardData, BoardSummary, Card } from "@/lib/kanban";
 
 const AUTH_API = "/api/auth";
 const BOARDS_API = "/api/boards";
-const AI_CHAT_API = "/api/ai/chat";
 
 const boardApi = (boardId: string) =>
   `${BOARDS_API}/${encodeURIComponent(boardId)}`;
@@ -88,14 +87,16 @@ export async function fetchBoard(boardId: string): Promise<BoardData> {
   return (await response.json()) as BoardData;
 }
 
-export async function fetchAIChatHistory(): Promise<ChatMessage[]> {
-  const response = await request(AI_CHAT_API);
+export async function fetchAIChatHistory(
+  boardId: string
+): Promise<ChatMessage[]> {
+  const response = await request(`${boardApi(boardId)}/ai/chat`);
   const result = (await response.json()) as { messages: ChatMessage[] };
   return result.messages;
 }
 
-export async function clearAIChatHistory(): Promise<void> {
-  await request(`${AI_CHAT_API}/history`, { method: "DELETE" });
+export async function clearAIChatHistory(boardId: string): Promise<void> {
+  await request(`${boardApi(boardId)}/ai/chat/history`, { method: "DELETE" });
 }
 
 export async function sendAIChatMessage(

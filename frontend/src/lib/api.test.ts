@@ -1,8 +1,10 @@
 import { afterEach, vi } from "vitest";
 import {
+  clearAIChatHistory,
   createBoard,
   createCard,
   deleteBoard,
+  fetchAIChatHistory,
   fetchBoard,
   fetchBoards,
   fetchCurrentUser,
@@ -136,15 +138,23 @@ describe("api", () => {
       .mockResolvedValueOnce(
         jsonResponse({ id: "card-9", title: "Task", details: "" }, 201)
       )
-      .mockResolvedValueOnce(jsonResponse({ message: "Done." }));
+      .mockResolvedValueOnce(jsonResponse({ message: "Done." }))
+      .mockResolvedValueOnce(jsonResponse({ messages: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await createCard("board 2", "col-1", "Task", "");
     await sendAIChatMessage("board 2", "Add a task.");
+    await fetchAIChatHistory("board 2");
+    await clearAIChatHistory("board 2");
 
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "/api/boards/board%202/columns/col-1/cards",
-      "/api/boards/board%202/ai/chat",
+    expect(
+      fetchMock.mock.calls.map(([url, init]) => [url, init?.method])
+    ).toEqual([
+      ["/api/boards/board%202/columns/col-1/cards", "POST"],
+      ["/api/boards/board%202/ai/chat", "POST"],
+      ["/api/boards/board%202/ai/chat", undefined],
+      ["/api/boards/board%202/ai/chat/history", "DELETE"],
     ]);
   });
 });

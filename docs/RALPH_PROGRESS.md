@@ -6,7 +6,7 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 
 - [x] 1. Real users: sign up, login, logout, hashed passwords (no plaintext), session or token auth. Remove the hardcoded user/password. Each user can only access their own boards and AI chat.
 - [x] 2. Multiple boards per user: create, rename, delete, switch boards. Migrate existing data safely.
-- [ ] 3. AI chat works per board (the AI reads and edits only the selected board).
+- [x] 3. AI chat works per board (the AI reads and edits only the selected board).
 - [ ] 4. Safety: input length limits, a rate limit on the AI endpoint, clear error messages.
 - [ ] 5. Docs: update README.md, docs/PLAN.md, docs/database.md, CLAUDE.md.
 
@@ -30,6 +30,16 @@ One phase per iteration, in order. A phase is ticked only when its new unit and 
 - The chat POST moved to `/api/boards/{id}/ai/chat`, so the AI already reads and edits only the selected board. Chat history is still per user; phase 3 makes it per board.
 - UI: a board row in the header (select, title input, New board, Delete board with a confirm). Copy that said "single board" now says "multi-board". The selected board is not remembered across reloads; the first board opens.
 - Tests: `backend/test_boards.py` (new), migration and board tests in `test_database.py`, selected-board chat tests in `test_ai_chat.py`, Vitest board switching, create, rename, failed rename, and delete, API client board tests, and a Playwright board create, rename, switch, reload, and delete test.
+
+### Phase 3 (done)
+
+- `ai_chat_messages` is keyed by `board_id` (cascade on board delete) instead of `user_id`. Each board has its own history, and the AI request for a board contains only that board and its last 10 messages.
+- Migration: the chat table is rebuilt and each user's messages move to their first (oldest) board, the board they had before multiple boards. Messages of a user with no board are dropped, since they cannot be attached anywhere.
+- API: `GET /api/boards/{id}/ai/chat`, `POST /api/boards/{id}/ai/chat`, `DELETE /api/boards/{id}/ai/chat/history`; the user-level `/api/ai/chat` routes are gone.
+- UI: the chat sidebar is keyed by board, so switching boards loads that board's history. A reply that arrives after the user switched boards is ignored, so it cannot reload the old board (a Vitest case fails without the guard).
+- `docs/evals/run_evals.py` now signs in (`--username`, password prompt) and runs on a temporary board that it deletes afterward with its cards and chat. Smoke-tested against a local backend with no OpenAI key (stops at the first chat call with 503, then deletes the board); not run live.
+- Tests: chat migration and per-board history in `test_database.py`, per-board AI context and history in `test_ai_chat.py`, updated auth and privacy tests, Vitest per-board history and stale-reply cases, API path tests, and a Playwright test with a separate chat per board across switching and reload.
+- `docs/AI_CHAT_TESTING.md` still shows the old routes; phase 5 updates it.
 
 ## New dependencies
 
