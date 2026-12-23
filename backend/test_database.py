@@ -1,4 +1,5 @@
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +39,13 @@ def _first_board(database: BoardDatabase, user_id: str) -> Board:
     return board
 
 
+def _legacy_database(path: Path, script: str) -> BoardDatabase:
+    connection = sqlite3.connect(path)
+    connection.executescript(script)
+    connection.close()
+    return BoardDatabase(path)
+
+
 def test_initialize_creates_no_users(database) -> None:
     with database._connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
@@ -46,21 +54,18 @@ def test_initialize_creates_no_users(database) -> None:
 def test_initialize_migrates_a_legacy_database_and_keeps_its_board(
     tmp_path,
 ) -> None:
-    path = tmp_path / "legacy.sqlite3"
-    with sqlite3.connect(path) as connection:
-        connection.executescript(
-            """
-            CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE);
-            CREATE TABLE boards (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
-            );
-            INSERT INTO users (id, username) VALUES ('legacy-user', 'user');
-            INSERT INTO boards (id, user_id) VALUES ('legacy-board', 'legacy-user');
-            """
-        )
-    connection.close()
-    database = BoardDatabase(path)
+    database = _legacy_database(
+        tmp_path / "legacy.sqlite3",
+        """
+        CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE);
+        CREATE TABLE boards (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        );
+        INSERT INTO users (id, username) VALUES ('legacy-user', 'user');
+        INSERT INTO boards (id, user_id) VALUES ('legacy-board', 'legacy-user');
+        """,
+    )
 
     database.initialize()
     database.initialize()
@@ -82,7 +87,6 @@ def test_create_user_stores_the_hash_and_a_starter_board(database) -> None:
     assert database.create_user("user", "another-hash") is None
     assert database.get_user_with_password_hash("user") == (user, "stored-hash")
     board = _first_board(database, user.id)
-    assert board is not None
     assert sum(len(column.cards) for column in board.columns) == 8
 
 
@@ -136,7 +140,6 @@ def test_user_board_has_fixed_ordered_columns(database) -> None:
     assert database.get_user_by_username(user.username) == user
 
     board = _first_board(database, user.id)
-    assert board is not None
     loaded_board = database.get_board(board.id)
 
     assert loaded_board is not None
@@ -151,50 +154,47 @@ def test_user_board_has_fixed_ordered_columns(database) -> None:
 def test_initialize_migrates_single_board_schema_without_losing_data(
     tmp_path,
 ) -> None:
-    path = tmp_path / "single-board.sqlite3"
-    with sqlite3.connect(path) as connection:
-        connection.executescript(
-            """
-            PRAGMA foreign_keys = ON;
-            CREATE TABLE users (
-                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT
-            );
-            CREATE TABLE boards (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
-            );
-            CREATE TABLE columns (
-                id TEXT PRIMARY KEY,
-                board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,
-                position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 4),
-                UNIQUE (board_id, position)
-            );
-            CREATE TABLE cards (
-                id TEXT PRIMARY KEY,
-                column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,
-                details TEXT NOT NULL DEFAULT '',
-                position INTEGER NOT NULL CHECK (position >= 0),
-                UNIQUE (column_id, position)
-            );
-            CREATE TABLE ai_chat_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            INSERT INTO users VALUES ('u1', 'alice', 'hash');
-            INSERT INTO boards VALUES ('b1', 'u1');
-            INSERT INTO columns VALUES ('c0', 'b1', 'Backlog', 0), ('c1', 'b1', 'Doing', 1),
-                ('c2', 'b1', 'Review', 2), ('c3', 'b1', 'QA', 3), ('c4', 'b1', 'Done', 4);
-            INSERT INTO cards VALUES ('k1', 'c0', 'Keep me', 'Details', 0);
-            INSERT INTO ai_chat_messages (user_id, role, content) VALUES ('u1', 'user', 'Hi');
-            """
-        )
-    connection.close()
-    database = BoardDatabase(path)
+    database = _legacy_database(
+        tmp_path / "single-board.sqlite3",
+        """
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT
+        );
+        CREATE TABLE boards (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE columns (
+            id TEXT PRIMARY KEY,
+            board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 4),
+            UNIQUE (board_id, position)
+        );
+        CREATE TABLE cards (
+            id TEXT PRIMARY KEY,
+            column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            details TEXT NOT NULL DEFAULT '',
+            position INTEGER NOT NULL CHECK (position >= 0),
+            UNIQUE (column_id, position)
+        );
+        CREATE TABLE ai_chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO users VALUES ('u1', 'alice', 'hash');
+        INSERT INTO boards VALUES ('b1', 'u1');
+        INSERT INTO columns VALUES ('c0', 'b1', 'Backlog', 0), ('c1', 'b1', 'Doing', 1),
+            ('c2', 'b1', 'Review', 2), ('c3', 'b1', 'QA', 3), ('c4', 'b1', 'Done', 4);
+        INSERT INTO cards VALUES ('k1', 'c0', 'Keep me', 'Details', 0);
+        INSERT INTO ai_chat_messages (user_id, role, content) VALUES ('u1', 'user', 'Hi');
+        """,
+    )
 
     database.initialize()
 
@@ -221,39 +221,36 @@ def test_initialize_migrates_single_board_schema_without_losing_data(
 def test_initialize_moves_user_chat_history_to_each_users_first_board(
     tmp_path,
 ) -> None:
-    path = tmp_path / "user-chat.sqlite3"
-    with sqlite3.connect(path) as connection:
-        connection.executescript(
-            """
-            CREATE TABLE users (
-                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT
-            );
-            CREATE TABLE boards (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE TABLE ai_chat_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            INSERT INTO users VALUES ('u1', 'alice', 'hash'), ('u2', 'bob', 'hash'),
-                ('u3', 'no-board', 'hash');
-            INSERT INTO boards (id, user_id, title, created_at) VALUES
-                ('alice-new', 'u1', 'Newer', '2026-12-02 00:00:00'),
-                ('alice-old', 'u1', 'Older', '2026-12-01 00:00:00'),
-                ('bob-board', 'u2', 'Bob', '2026-12-01 00:00:00');
-            INSERT INTO ai_chat_messages (user_id, role, content) VALUES
-                ('u1', 'user', 'Alice asks'), ('u2', 'user', 'Bob asks'),
-                ('u1', 'assistant', 'Alice answer'), ('u3', 'user', 'Orphan');
-            """
-        )
-    connection.close()
-    database = BoardDatabase(path)
+    database = _legacy_database(
+        tmp_path / "user-chat.sqlite3",
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT
+        );
+        CREATE TABLE boards (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE ai_chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO users VALUES ('u1', 'alice', 'hash'), ('u2', 'bob', 'hash'),
+            ('u3', 'no-board', 'hash');
+        INSERT INTO boards (id, user_id, title, created_at) VALUES
+            ('alice-new', 'u1', 'Newer', '2026-12-02 00:00:00'),
+            ('alice-old', 'u1', 'Older', '2026-12-01 00:00:00'),
+            ('bob-board', 'u2', 'Bob', '2026-12-01 00:00:00');
+        INSERT INTO ai_chat_messages (user_id, role, content) VALUES
+            ('u1', 'user', 'Alice asks'), ('u2', 'user', 'Bob asks'),
+            ('u1', 'assistant', 'Alice answer'), ('u3', 'user', 'Orphan');
+        """,
+    )
 
     database.initialize()
 
@@ -319,7 +316,6 @@ def test_users_create_list_rename_and_delete_their_boards(database) -> None:
 def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     column = board.columns[1]
 
     assert database.rename_column(board.id, column.id, "Research")
@@ -340,7 +336,6 @@ def test_column_rename_keeps_the_fixed_ordered_columns(database) -> None:
 def test_card_create_read_update_delete_and_order(database) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     column = board.columns[0]
 
     first = database.create_card(column.id, "First", "Details")
@@ -371,7 +366,6 @@ def test_card_create_read_update_delete_and_order(database) -> None:
 def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     column = board.columns[0]
 
     card = database.create_card(column.id, "First card")
@@ -385,7 +379,6 @@ def test_create_card_in_empty_column_starts_at_position_zero(database) -> None:
 def test_card_moves_preserve_order_within_and_between_columns(database) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     source, target = board.columns[:2]
 
     first = database.create_card(source.id, "First")
@@ -435,7 +428,6 @@ def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
 ) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     source, target = board.columns[:2]
     moving = database.create_card(source.id, "Moving")
     remaining = database.create_card(source.id, "Remaining")
@@ -455,7 +447,6 @@ def test_card_move_into_empty_column_starts_at_zero_and_compacts_source(
 def test_board_and_user_delete_cascade(database) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     card = database.create_card(board.columns[0].id, "Delete with board")
     database.save_ai_chat_message(board.id, "user", "Remember this")
     database.create_session(user.id, "token")
@@ -503,7 +494,6 @@ def test_ai_chat_history_is_per_board_and_limited_to_recent_messages(
 def test_ai_chat_result_rolls_back_all_changes_for_an_invalid_card_id(database) -> None:
     user = _user_with_empty_board(database)
     board = _first_board(database, user.id)
-    assert board is not None
     before = database.get_board(board.id)
     assert before is not None
     column = before.columns[0]

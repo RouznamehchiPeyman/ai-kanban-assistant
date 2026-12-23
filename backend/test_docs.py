@@ -12,8 +12,11 @@ BACKEND = Path(__file__).parent
 ROOT = BACKEND.parent
 FRONTEND_SRC = ROOT / "frontend" / "src"
 
+Schema = dict[str, dict[str, object]]
+Relationships = set[tuple[str, str]]
 
-def _documented_schema() -> dict[str, dict[str, object]]:
+
+def _documented_schema() -> tuple[Schema, Relationships]:
     document = json.loads((ROOT / "docs" / "database-schema.json").read_text())
     schema = {}
     for table in document["tables"]:
@@ -42,7 +45,7 @@ def _documented_schema() -> dict[str, dict[str, object]]:
     return schema, relationships
 
 
-def _actual_schema(path: Path) -> dict[str, dict[str, object]]:
+def _actual_schema(path: Path) -> tuple[Schema, Relationships]:
     BoardDatabase(path).initialize()
     connection = sqlite3.connect(path)
     tables = [

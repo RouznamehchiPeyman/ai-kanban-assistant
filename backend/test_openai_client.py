@@ -1,5 +1,4 @@
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -7,39 +6,19 @@ from fastapi.testclient import TestClient
 from openai import APIError, APITimeoutError, omit
 
 import openai_client
-
-
-def _mock_openai_client(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    output_text: str = "4",
-    error: Exception | None = None,
-) -> tuple[Mock, Mock]:
-    mocked_client = Mock()
-    mocked_client.responses.create = AsyncMock(
-        return_value=SimpleNamespace(output_text=output_text),
-        side_effect=error,
-    )
-    mocked_client.close = AsyncMock()
-    client_factory = Mock(return_value=mocked_client)
-    monkeypatch.setattr(openai_client, "AsyncOpenAI", client_factory)
-    return mocked_client, client_factory
+from conftest import mock_openai
 
 
 def test_openai_check_uses_mocked_response_and_default_model(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-test-only")
-    monkeypatch.delenv("OPENAI_MODEL", raising=False)
-    mocked_client, client_factory = _mock_openai_client(
-        monkeypatch, output_text=" 4\n"
-    )
+    mocked_client = mock_openai(monkeypatch, " 4\n")
 
     response = client.get("/api/ai/check")
 
     assert response.status_code == 200
     assert response.json() == {"answer": "4"}
-    assert client_factory.call_args.kwargs == {
+    assert openai_client.AsyncOpenAI.call_args.kwargs == {
         "api_key": "unit-test-only",
         "timeout": openai_client.REQUEST_TIMEOUT_SECONDS,
         "max_retries": 0,
@@ -56,9 +35,8 @@ def test_openai_check_uses_mocked_response_and_default_model(
 def test_openai_check_uses_configured_model(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-test-only")
     monkeypatch.setenv("OPENAI_MODEL", "configured-model")
-    mocked_client, _ = _mock_openai_client(monkeypatch)
+    mocked_client = mock_openai(monkeypatch, "4")
 
     response = client.get("/api/ai/check")
 
@@ -91,11 +69,10 @@ def test_openai_check_reports_missing_key_without_creating_client(
 def test_openai_check_reports_timeout(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-test-only")
     timeout = APITimeoutError(
         request=httpx2.Request("POST", "https://api.openai.com/v1/responses")
     )
-    mocked_client, _ = _mock_openai_client(monkeypatch, error=timeout)
+    mocked_client = mock_openai(monkeypatch, timeout)
 
     response = client.get("/api/ai/check")
 
@@ -109,13 +86,12 @@ def test_openai_check_reports_timeout(
 def test_openai_check_reports_api_errors(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-test-only")
     api_error = APIError(
         "mocked provider failure",
         request=httpx2.Request("POST", "https://api.openai.com/v1/responses"),
         body=None,
     )
-    mocked_client, _ = _mock_openai_client(monkeypatch, error=api_error)
+    mocked_client = mock_openai(monkeypatch, api_error)
 
     response = client.get("/api/ai/check")
 

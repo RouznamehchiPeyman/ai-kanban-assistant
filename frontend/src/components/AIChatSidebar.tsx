@@ -7,15 +7,13 @@ import {
   sendAIChatMessage,
   type ChatMessage,
 } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { CHAT_MESSAGE_MAX_LENGTH } from "@/lib/limits";
 
 type AIChatSidebarProps = {
   boardId: string;
   onBoardUpdate: () => Promise<boolean>;
 };
-
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : "An unexpected error occurred.";
 
 export const AIChatSidebar = ({
   boardId,
@@ -37,36 +35,17 @@ export const AIChatSidebar = ({
   }, []);
 
   useEffect(() => {
-    let isMounted = true;
     void fetchAIChatHistory(boardId)
-      .then((history) => {
-        if (isMounted) {
-          setMessages(history);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (isMounted) {
-          setError(`Could not load chat history: ${errorMessage(reason)}`);
-        }
-      })
-      .finally(() => {
-        if (isMounted) {
-          setIsLoadingHistory(false);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
+      .then(setMessages)
+      .catch((reason: unknown) =>
+        setError(`Could not load chat history: ${errorMessage(reason)}`)
+      )
+      .finally(() => setIsLoadingHistory(false));
   }, [boardId]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const message = input.trim();
-    if (!message || isSending) {
-      return;
-    }
-
     setIsSending(true);
     setError(null);
     try {
@@ -92,12 +71,7 @@ export const AIChatSidebar = ({
   };
 
   const handleClear = async () => {
-    if (
-      isSending ||
-      isClearing ||
-      messages.length === 0 ||
-      !window.confirm("Clear the whole conversation?")
-    ) {
+    if (!window.confirm("Clear the whole conversation?")) {
       return;
     }
 

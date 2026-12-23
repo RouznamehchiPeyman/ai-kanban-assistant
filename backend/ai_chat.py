@@ -37,111 +37,64 @@ BOARD_CHAT_INSTRUCTIONS = (
 
 
 def _operation_schema(
-    operation_type: str,
-    string_fields: set[str],
-    column_ids: list[str],
-    column_id_description: str,
-    *,
-    position_optional: bool = False,
+    operation_type: str, **fields: dict[str, object]
 ) -> dict[str, object]:
+    """Describe one operation; fields it does not use must be null."""
     properties: dict[str, object] = {
         "type": {"type": "string", "enum": [operation_type]},
-        "card_id": {
-            "type": "string" if "card_id" in string_fields else "null"
-        },
-        "column_id": (
-            {
-                "type": "string",
-                "enum": column_ids,
-                "description": column_id_description,
-            }
-            if "column_id" in string_fields
-            else {"type": "null"}
-        ),
-        "title": {"type": "string" if "title" in string_fields else "null"},
-        "details": {"type": "string" if "details" in string_fields else "null"},
-        "position": {
-            "type": ["integer", "null"] if position_optional else "null",
-            **(
-                {
-                    "description": (
-                        "Zero-based card position within the target column, "
-                        "not a column index. Use null to append."
-                    )
-                }
-                if position_optional
-                else {}
-            ),
-        },
+        "card_id": {"type": "null"},
+        "column_id": {"type": "null"},
+        "title": {"type": "null"},
+        "details": {"type": "null"},
+        "position": {"type": "null"},
+        **fields,
     }
     return {
         "type": "object",
         "additionalProperties": False,
         "properties": properties,
-        "required": [
-            "type",
-            "card_id",
-            "column_id",
-            "title",
-            "details",
-            "position",
-        ],
+        "required": list(properties),
     }
 
 
 def _board_chat_text_format(
     column_reference: list[dict[str, str]],
 ) -> ResponseTextConfigParam:
-    column_ids = [column["column_id"] for column in column_reference]
-    column_id_description = (
-        "Choose the exact column_id for the requested column_title. Never use "
-        "the column's array index or card position. Available ID/title pairs: "
-        f"{json.dumps(column_reference, ensure_ascii=False)}"
-    )
-    board_update_schema: dict[str, object] = {
-        "type": ["array", "null"],
-        "items": {
-            "anyOf": [
-                _operation_schema(
-                    "create_card",
-                    {"column_id", "title", "details"},
-                    column_ids,
-                    column_id_description,
-                ),
-                _operation_schema(
-                    "edit_card",
-                    {"card_id", "title", "details"},
-                    column_ids,
-                    column_id_description,
-                ),
-                _operation_schema(
-                    "move_card",
-                    {"card_id", "column_id"},
-                    column_ids,
-                    column_id_description,
-                    position_optional=True,
-                ),
-                _operation_schema(
-                    "delete_card",
-                    {"card_id"},
-                    column_ids,
-                    column_id_description,
-                ),
-                _operation_schema(
-                    "rename_column",
-                    {"column_id", "title"},
-                    column_ids,
-                    column_id_description,
-                ),
-            ]
-        },
+    text: dict[str, object] = {"type": "string"}
+    column_id: dict[str, object] = {
+        "type": "string",
+        "enum": [column["column_id"] for column in column_reference],
+        "description": (
+            "Choose the exact column_id for the requested column_title. Never use "
+            "the column's array index or card position. Available ID/title pairs: "
+            f"{json.dumps(column_reference, ensure_ascii=False)}"
+        ),
     }
+    position: dict[str, object] = {
+        "type": ["integer", "null"],
+        "description": (
+            "Zero-based card position within the target column, "
+            "not a column index. Use null to append."
+        ),
+    }
+    operations = [
+        _operation_schema("create_card", column_id=column_id, title=text, details=text),
+        _operation_schema("edit_card", card_id=text, title=text, details=text),
+        _operation_schema(
+            "move_card", card_id=text, column_id=column_id, position=position
+        ),
+        _operation_schema("delete_card", card_id=text),
+        _operation_schema("rename_column", column_id=column_id, title=text),
+    ]
     response_schema: dict[str, object] = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
             "message": {"type": "string"},
-            "board_update": board_update_schema,
+            "board_update": {
+                "type": ["array", "null"],
+                "items": {"anyOf": operations},
+            },
         },
         "required": ["message", "board_update"],
     }
@@ -155,14 +108,15 @@ def _board_chat_text_format(
     }
 
 
-def _column_reference(board: dict[str, Any]) -> list[dict[str, str]]:
-    return [
-        {"column_id": column["id"], "column_title": column["title"]}
-        for column in board["columns"]
-    ]
-
-
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
+
+REQUIRED_FIELDS = {
+    "create_card": {"column_id", "title", "details"},
+    "edit_card": {"card_id", "title", "details"},
+    "move_card": {"card_id", "column_id"},
+    "delete_card": {"card_id"},
+    "rename_column": {"column_id", "title"},
+}
 
 
 class AIChatRequest(BaseModel):
@@ -194,28 +148,14 @@ class BoardOperation(BaseModel):
 
     @model_validator(mode="after")
     def validate_operation_fields(self) -> "BoardOperation":
-        required_fields = {
-            "create_card": {"column_id", "title", "details"},
-            "edit_card": {"card_id", "title", "details"},
-            "move_card": {"card_id", "column_id"},
-            "delete_card": {"card_id"},
-            "rename_column": {"column_id", "title"},
-        }
-        allowed_fields = {
-            **required_fields,
-            "move_card": {"card_id", "column_id", "position"},
-        }
-        values = {
-            "card_id": self.card_id,
-            "column_id": self.column_id,
-            "title": self.title,
-            "details": self.details,
-            "position": self.position,
-        }
-        for field in required_fields[self.type]:
-            value = values[field]
-            if value is None or (field != "details" and not str(value).strip()):
-                raise ValueError(f"{self.type} requires {field}.")
+        required_fields = REQUIRED_FIELDS[self.type]
+        optional_fields = {"position"} if self.type == "move_card" else set()
+        for field, value in self.model_dump(exclude={"type"}).items():
+            if field in required_fields:
+                if value is None or (field != "details" and not value.strip()):
+                    raise ValueError(f"{self.type} requires {field}.")
+            elif value is not None and field not in optional_fields:
+                raise ValueError(f"{self.type} does not accept {field}.")
         title_max_length = (
             COLUMN_TITLE_MAX_LENGTH
             if self.type == "rename_column"
@@ -225,9 +165,6 @@ class BoardOperation(BaseModel):
             raise ValueError(f"{self.type} title is too long.")
         if self.details is not None and len(self.details) > CARD_DETAILS_MAX_LENGTH:
             raise ValueError(f"{self.type} details are too long.")
-        for field, value in values.items():
-            if field not in allowed_fields[self.type] and value is not None:
-                raise ValueError(f"{self.type} does not accept {field}.")
         return self
 
 
@@ -247,7 +184,10 @@ async def generate_board_chat_response(
     message: str,
     history: list[AIChatMessage],
 ) -> AIChatCompletion:
-    column_reference = _column_reference(board)
+    column_reference = [
+        {"column_id": column["id"], "column_title": column["title"]}
+        for column in board["columns"]
+    ]
     prompt = json.dumps(
         {
             "board": board,

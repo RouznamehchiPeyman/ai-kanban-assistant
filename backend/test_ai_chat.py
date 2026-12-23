@@ -1,41 +1,19 @@
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
 import openai_client
 from app import database
-from conftest import first_board
-from database import AIChatMessage, DEFAULT_COLUMN_TITLES
+from conftest import first_board, mock_openai, sign_up, structured_response
+from database import AIChatMessage, DEFAULT_COLUMN_TITLES, User
 from limits import (
     CARD_DETAILS_MAX_LENGTH,
     CARD_TITLE_MAX_LENGTH,
     CHAT_MESSAGE_MAX_LENGTH,
     COLUMN_TITLE_MAX_LENGTH,
 )
-
-
-def _mock_openai(
-    monkeypatch: pytest.MonkeyPatch, *outputs: str
-) -> tuple[Mock, Mock]:
-    mocked_client = Mock()
-    mocked_client.responses.create = AsyncMock(
-        side_effect=[
-            SimpleNamespace(output_text=output) for output in outputs
-        ]
-    )
-    mocked_client.close = AsyncMock()
-    client_factory = Mock(return_value=mocked_client)
-    monkeypatch.setattr(openai_client, "AsyncOpenAI", client_factory)
-    return mocked_client, client_factory
-
-
-def _structured_response(
-    message: str, operations: list[dict[str, object]] | None = None
-) -> str:
-    return json.dumps({"message": message, "board_update": operations})
 
 
 def _operation(operation_type: str, **fields: object) -> dict[str, object]:
@@ -52,17 +30,15 @@ def _operation(operation_type: str, **fields: object) -> dict[str, object]:
 
 
 def test_chat_sends_server_board_and_only_recent_history(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     for index in range(12):
         role = "user" if index % 2 == 0 else "assistant"
         database.save_ai_chat_message(
             first_board(user.id).id, role, f"history-{index}"
         )
-    mocked_client, _ = _mock_openai(
-        monkeypatch, _structured_response("The board has five columns.")
+    mocked_client = mock_openai(
+        monkeypatch, structured_response("The board has five columns.")
     )
     expected_board = client.get(board_url).json()
 
@@ -134,13 +110,10 @@ def test_chat_sends_server_board_and_only_recent_history(
 
 
 def test_text_only_chat_saves_history_without_changing_the_board(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     before = first_board(user.id)
-    assert before is not None
-    _mock_openai(monkeypatch, _structured_response("The board is about delivery work."))
+    mock_openai(monkeypatch, structured_response("The board is about delivery work."))
 
     response = client.post(
         f"{board_url}/ai/chat",
@@ -160,17 +133,14 @@ def test_text_only_chat_saves_history_without_changing_the_board(
 
 
 def test_ai_can_create_and_edit_cards_with_empty_details(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     before = first_board(user.id)
-    assert before is not None
     first_column = before.columns[0]
     existing_card = first_column.cards[0]
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response(
+        structured_response(
             "Done.",
             [
                 _operation(
@@ -196,7 +166,6 @@ def test_ai_can_create_and_edit_cards_with_empty_details(
 
     assert response.status_code == 200
     after = first_board(user.id)
-    assert after is not None
     cards = {card.title: card.details for card in after.columns[0].cards}
     assert cards["Fix login"] == ""
     assert cards["Renamed only"] == ""
@@ -206,7 +175,7 @@ def test_long_ai_reply_is_accepted(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
 ) -> None:
     long_reply = "x" * 2000
-    _mock_openai(monkeypatch, _structured_response(long_reply))
+    mock_openai(monkeypatch, structured_response(long_reply))
 
     response = client.post(
         f"{board_url}/ai/chat",
@@ -218,12 +187,9 @@ def test_long_ai_reply_is_accepted(
 
 
 def test_chat_applies_all_supported_operations_atomically(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     board = first_board(user.id)
-    assert board is not None
     backlog, discovery, progress, review, _ = board.columns
     edited_card, moved_card = backlog.cards
     deleted_card = discovery.cards[0]
@@ -249,9 +215,9 @@ def test_chat_applies_all_supported_operations_atomically(
         _operation("delete_card", card_id=deleted_card.id),
         _operation("rename_column", column_id=review.id, title="AI Review"),
     ]
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response("I updated several cards.", operations),
+        structured_response("I updated several cards.", operations),
     )
 
     response = client.post(
@@ -262,7 +228,6 @@ def test_chat_applies_all_supported_operations_atomically(
     assert response.status_code == 200
     assert response.json()["message"] == "I updated several cards."
     result = first_board(user.id)
-    assert result is not None
     assert len(result.columns) == 5
     assert result.columns[3].title == "AI Review"
     assert [(card.title, card.details) for card in result.columns[0].cards] == [
@@ -288,17 +253,16 @@ def test_chat_applies_all_supported_operations_atomically(
 def test_ai_create_targets_each_column_by_id(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    target_index: int, board_url: str
+    target_index: int,
+    board_url: str,
+    user: User,
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     board = first_board(user.id)
-    assert board is not None
     target_column = board.columns[target_index]
     title = f"AI create target {target_index}"
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response(
+        structured_response(
             "I created the card.",
             [
                 _operation(
@@ -318,7 +282,6 @@ def test_ai_create_targets_each_column_by_id(
 
     assert response.status_code == 200
     result = first_board(user.id)
-    assert result is not None
     locations = [
         column.id
         for column in result.columns
@@ -336,18 +299,17 @@ def test_ai_create_targets_each_column_by_id(
 def test_ai_move_targets_each_column_by_id(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    target_index: int, board_url: str
+    target_index: int,
+    board_url: str,
+    user: User,
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     board = first_board(user.id)
-    assert board is not None
     target_column = board.columns[target_index]
     source_column = board.columns[(target_index + 1) % len(board.columns)]
     card = source_column.cards[0]
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response(
+        structured_response(
             "I moved the card.",
             [
                 _operation(
@@ -370,7 +332,6 @@ def test_ai_move_targets_each_column_by_id(
 
     assert response.status_code == 200
     result = first_board(user.id)
-    assert result is not None
     locations = [
         column.id
         for column in result.columns
@@ -381,21 +342,17 @@ def test_ai_move_targets_each_column_by_id(
 
 
 def test_ai_move_into_empty_column_starts_at_zero(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     board = first_board(user.id)
-    assert board is not None
     source_column = board.columns[2]
     target_column = board.columns[4]
     moving_card = source_column.cards[0]
     for card in target_column.cards:
         assert database.delete_card(card.id)
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response(
+        structured_response(
             "I moved the card into the empty column.",
             [
                 _operation(
@@ -415,20 +372,16 @@ def test_ai_move_into_empty_column_starts_at_zero(
 
     assert response.status_code == 200
     result = first_board(user.id)
-    assert result is not None
     assert [(card.id, card.position) for card in result.columns[4].cards] == [
         (moving_card.id, 0)
     ]
 
 
 def test_invalid_structured_output_is_rejected_without_changes(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     before = first_board(user.id)
-    assert before is not None
-    _mock_openai(
+    mock_openai(
         monkeypatch,
         json.dumps(
             {
@@ -456,12 +409,11 @@ def test_invalid_structured_output_is_rejected_without_changes(
 def test_unknown_ids_reject_the_whole_update(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    invalid_id: str, board_url: str
+    invalid_id: str,
+    board_url: str,
+    user: User,
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     before = first_board(user.id)
-    assert before is not None
     first_column = before.columns[0]
     operations = [
         _operation(
@@ -481,9 +433,9 @@ def test_unknown_ids_reject_the_whole_update(
                 details="",
             )
         )
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response("I made the requested changes.", operations),
+        structured_response("I made the requested changes.", operations),
     )
 
     response = client.post(
@@ -498,20 +450,16 @@ def test_unknown_ids_reject_the_whole_update(
 
 
 def test_rejects_card_ids_from_another_users_board(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
     another_user = database.create_user("another", "unused-hash")
-    assert user is not None
     assert another_user is not None
     another_board = first_board(another_user.id)
-    assert another_board is not None
     another_card = database.create_card(another_board.columns[0].id, "Private card")
     before = first_board(user.id)
-    assert before is not None
-    _mock_openai(
+    mock_openai(
         monkeypatch,
-        _structured_response(
+        structured_response(
             "I removed that card.",
             [_operation("delete_card", card_id=another_card.id)],
         ),
@@ -534,8 +482,8 @@ def test_rejects_card_ids_from_another_users_board(
 def test_chat_request_rejects_client_supplied_board(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
 ) -> None:
-    mocked_client, _ = _mock_openai(
-        monkeypatch, _structured_response("No request should be sent.")
+    mocked_client = mock_openai(
+        monkeypatch, structured_response("No request should be sent.")
     )
 
     response = client.post(
@@ -548,10 +496,8 @@ def test_chat_request_rejects_client_supplied_board(
 
 
 def test_chat_history_endpoint_returns_saved_messages_without_openai(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     board_id = first_board(user.id).id
     database.save_ai_chat_message(board_id, "user", "What is in my backlog?")
     database.save_ai_chat_message(board_id, "assistant", "There are two cards.")
@@ -571,11 +517,9 @@ def test_chat_history_endpoint_returns_saved_messages_without_openai(
 
 
 def test_clear_chat_history_only_deletes_the_selected_boards_messages(
-    client: TestClient, board_url: str
+    client: TestClient, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
     another_user = database.create_user("another", "unused-hash")
-    assert user is not None
     assert another_user is not None
     user_board_before = first_board(user.id)
     second_board = database.create_board(user.id, "Second")
@@ -603,7 +547,7 @@ def test_clear_chat_history_only_deletes_the_selected_boards_messages(
 def test_chat_rejects_blank_and_too_long_messages(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, message: str, board_url: str
 ) -> None:
-    mocked_client, _ = _mock_openai(monkeypatch)
+    mocked_client = mock_openai(monkeypatch)
 
     response = client.post(f"{board_url}/ai/chat", json={"message": message})
 
@@ -612,9 +556,9 @@ def test_chat_rejects_blank_and_too_long_messages(
 
 
 def test_chat_accepts_a_max_length_message_after_trimming(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    _mock_openai(monkeypatch, _structured_response("Got it."))
+    mock_openai(monkeypatch, structured_response("Got it."))
     message = "m" * CHAT_MESSAGE_MAX_LENGTH
 
     response = client.post(
@@ -622,8 +566,6 @@ def test_chat_accepts_a_max_length_message_after_trimming(
     )
 
     assert response.status_code == 200
-    user = database.get_user_by_username("user")
-    assert user is not None
     assert database.get_recent_ai_messages(first_board(user.id).id)[0].content == message
 
 
@@ -636,13 +578,14 @@ def test_chat_accepts_a_max_length_message_after_trimming(
     ],
 )
 def test_ai_operations_over_text_limits_are_rejected(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str, value: str,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
     board_url: str,
+    user: User,
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     before = first_board(user.id)
-    assert before is not None
     column_id = before.columns[0].id
     operation = {
         "card_title": _operation(
@@ -655,7 +598,7 @@ def test_ai_operations_over_text_limits_are_rejected(
             "rename_column", column_id=column_id, title=value
         ),
     }[field]
-    _mock_openai(monkeypatch, _structured_response("Done.", [operation]))
+    mock_openai(monkeypatch, structured_response("Done.", [operation]))
 
     response = client.post(
         f"{board_url}/ai/chat", json={"message": "Change my board."}
@@ -666,17 +609,15 @@ def test_ai_operations_over_text_limits_are_rejected(
 
 
 def test_chat_reads_and_edits_only_the_selected_board(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str, user: User
 ) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
     starter_before = first_board(user.id)
     second_id = client.post("/api/boards", json={"title": "Second"}).json()["id"]
     second_url = f"/api/boards/{second_id}"
     second = client.get(second_url).json()
-    mocked_client, _ = _mock_openai(
+    mocked_client = mock_openai(
         monkeypatch,
-        _structured_response(
+        structured_response(
             "Added it.",
             [
                 _operation(
@@ -687,7 +628,7 @@ def test_chat_reads_and_edits_only_the_selected_board(
                 )
             ],
         ),
-        _structured_response(
+        structured_response(
             "Deleted it.",
             [
                 _operation(
@@ -715,11 +656,8 @@ def test_chat_reads_and_edits_only_the_selected_board(
 def test_chat_on_another_users_board_never_calls_openai(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, board_url: str
 ) -> None:
-    mocked_client, _ = _mock_openai(monkeypatch)
-    client.post(
-        "/api/auth/signup",
-        json={"username": "another", "password": "another password"},
-    )
+    mocked_client = mock_openai(monkeypatch)
+    sign_up(client, "another")
 
     response = client.post(f"{board_url}/ai/chat", json={"message": "Hello"})
 
@@ -732,11 +670,11 @@ def test_each_board_keeps_its_own_chat_history_and_ai_context(
 ) -> None:
     second_id = client.post("/api/boards", json={"title": "Second"}).json()["id"]
     second_url = f"/api/boards/{second_id}"
-    mocked_client, _ = _mock_openai(
+    mocked_client = mock_openai(
         monkeypatch,
-        _structured_response("First board reply."),
-        _structured_response("Second board reply."),
-        _structured_response("First board again."),
+        structured_response("First board reply."),
+        structured_response("Second board reply."),
+        structured_response("First board again."),
     )
 
     assert client.post(

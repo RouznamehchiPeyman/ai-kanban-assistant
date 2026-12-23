@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { TitleInput } from "@/components/TitleInput";
 import type { BoardSummary } from "@/lib/kanban";
 import { BOARD_TITLE_MAX_LENGTH } from "@/lib/limits";
 
@@ -29,77 +29,54 @@ export const BoardSwitcher = ({
   onRename,
   onDelete,
   disabled,
-}: BoardSwitcherProps) => {
-  const [titleDraft, setTitleDraft] = useState(currentBoard.title);
-
-  const saveTitle = async () => {
-    const title = titleDraft.trim();
-    if (!title || title === currentBoard.title) {
-      setTitleDraft(currentBoard.title);
-      return;
-    }
-
-    if (!(await onRename(title))) {
-      setTitleDraft(currentBoard.title);
-    }
-  };
-
-  return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="flex flex-col gap-1">
-        <label htmlFor="board-select" className={labelClass}>
-          Board
-        </label>
-        <select
-          id="board-select"
-          value={currentBoard.id}
-          onChange={(event) => onSelect(event.target.value)}
-          disabled={disabled}
-          className={fieldClass}
-        >
-          {boards.map((board) => (
-            <option key={board.id} value={board.id}>
-              {board.title}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="flex flex-col gap-1">
-        <label htmlFor="board-title" className={labelClass}>
-          Board title
-        </label>
-        <input
-          id="board-title"
-          value={titleDraft}
-          onChange={(event) => setTitleDraft(event.target.value)}
-          onBlur={() => void saveTitle()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              event.currentTarget.blur();
-            }
-          }}
-          maxLength={BOARD_TITLE_MAX_LENGTH}
-          disabled={disabled}
-          className={fieldClass}
-        />
-      </div>
-      <button
-        type="button"
-        onClick={onCreate}
+}: BoardSwitcherProps) => (
+  <div className="flex flex-wrap items-end gap-3">
+    <div className="flex flex-col gap-1">
+      <label htmlFor="board-select" className={labelClass}>
+        Board
+      </label>
+      <select
+        id="board-select"
+        value={currentBoard.id}
+        onChange={(event) => onSelect(event.target.value)}
         disabled={disabled}
-        className={buttonClass}
+        className={fieldClass}
       >
-        New board
-      </button>
-      <button
-        type="button"
-        onClick={onDelete}
-        disabled={disabled || boards.length === 1}
-        className={buttonClass}
-      >
-        Delete board
-      </button>
+        {boards.map((board) => (
+          <option key={board.id} value={board.id}>
+            {board.title}
+          </option>
+        ))}
+      </select>
     </div>
-  );
-};
+    <div className="flex flex-col gap-1">
+      <label htmlFor="board-title" className={labelClass}>
+        Board title
+      </label>
+      <TitleInput
+        id="board-title"
+        title={currentBoard.title}
+        onSave={onRename}
+        maxLength={BOARD_TITLE_MAX_LENGTH}
+        disabled={disabled}
+        className={fieldClass}
+      />
+    </div>
+    <button
+      type="button"
+      onClick={onCreate}
+      disabled={disabled}
+      className={buttonClass}
+    >
+      New board
+    </button>
+    <button
+      type="button"
+      onClick={onDelete}
+      disabled={disabled || boards.length === 1}
+      className={buttonClass}
+    >
+      Delete board
+    </button>
+  </div>
+);

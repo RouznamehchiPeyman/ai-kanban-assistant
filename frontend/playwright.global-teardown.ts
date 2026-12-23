@@ -12,7 +12,7 @@ async function globalTeardown() {
       "down",
       "--remove-orphans",
     ],
-    { cwd: process.cwd(), stdio: "pipe" }
+    { stdio: "pipe" }
   );
 }
 

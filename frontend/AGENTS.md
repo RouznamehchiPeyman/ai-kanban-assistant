@@ -14,10 +14,12 @@ This directory contains the Next.js Kanban app. Accounts, boards, and chat load 
 - `src/components/BoardSwitcher.tsx` renders the board select, board title input, and New board and Delete board buttons.
 - `src/components/AIChatSidebar.tsx` loads the selected board's chat history, sends AI messages, requests a board refresh after each reply, and confirms before clearing chat history.
 - `src/components/KanbanColumn.tsx` renders an editable column and new-card form.
+- `src/components/TitleInput.tsx` is the board and column title input; it saves on blur or Enter and restores the title when a save fails.
 - `src/components/KanbanCard.tsx` renders a sortable card with edit and remove actions.
 - `src/components/KanbanCardPreview.tsx` renders the drag overlay.
 - `src/components/NewCardForm.tsx` owns the add-card form state.
 - `src/lib/api.ts` contains same-origin requests to the auth, board, and chat API, and turns failed requests into errors with readable messages.
+- `src/lib/errors.ts` turns a caught error into its display message.
 - `src/lib/limits.ts` defines input length limits that match `backend/limits.py`; `backend/test_safety.py` fails if they differ.
 - `src/lib/kanban.ts` defines board types and card movement helpers.
 

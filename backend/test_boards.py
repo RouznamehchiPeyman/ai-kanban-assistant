@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import sign_up
 from database import DEFAULT_COLUMN_TITLES
 from limits import BOARD_TITLE_MAX_LENGTH
 
@@ -98,10 +99,7 @@ def test_delete_board_removes_its_cards_but_keeps_the_last_board(
 
 def test_users_cannot_see_or_change_each_others_boards(client: TestClient) -> None:
     second = client.post("/api/boards", json={"title": "Private"}).json()
-    client.post(
-        "/api/auth/signup",
-        json={"username": "another", "password": "another password"},
-    )
+    sign_up(client, "another")
 
     assert [board["title"] for board in _boards(client)] == ["My board"]
     assert client.get(f"/api/boards/{second['id']}").status_code == 404

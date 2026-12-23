@@ -8,16 +8,22 @@ REQUEST_TIMEOUT_SECONDS = 15.0
 CHECK_QUESTION = "What is 2 + 2? Answer with only the number."
 
 
-class MissingOpenAIAPIKeyError(RuntimeError):
-    pass
+class OpenAIServiceError(RuntimeError):
+    """An AI failure with a user-facing message and its HTTP status."""
+
+    status_code: int
 
 
-class OpenAITimeoutError(RuntimeError):
-    pass
+class MissingOpenAIAPIKeyError(OpenAIServiceError):
+    status_code = 503
 
 
-class OpenAIRequestError(RuntimeError):
-    pass
+class OpenAITimeoutError(OpenAIServiceError):
+    status_code = 504
+
+
+class OpenAIRequestError(OpenAIServiceError):
+    status_code = 502
 
 
 async def create_openai_response(

@@ -18,31 +18,28 @@ import {
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
+const mockFetch = (...responses: Response[]) => {
+  const fetchMock = vi.fn();
+  for (const response of responses) {
+    fetchMock.mockResolvedValueOnce(response);
+  }
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+};
+
 describe("api", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
   it("uses the API error detail when the body is JSON", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ detail: "User not found" }), {
-          status: 404,
-        })
-      )
-    );
+    mockFetch(jsonResponse({ detail: "User not found" }, 404));
 
     await expect(fetchBoard("board-1")).rejects.toThrow("User not found");
   });
 
   it("falls back to the status when the error body is not JSON", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response("Internal Server Error", { status: 500 })
-      )
-    );
+    mockFetch(new Response("Internal Server Error", { status: 500 }));
 
     await expect(fetchBoard("board-1")).rejects.toThrow(
       "The server could not complete the request (500). Please try again."
@@ -50,11 +47,10 @@ describe("api", () => {
   });
 
   it("posts credentials to the login and signup endpoints", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ username: "alice" }))
-      .mockResolvedValueOnce(jsonResponse({ username: "bob" }, 201));
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = mockFetch(
+      jsonResponse({ username: "alice" }),
+      jsonResponse({ username: "bob" }, 201)
+    );
 
     await expect(signIn("alice", "secret password")).resolves.toBe("alice");
     await expect(signUp("bob", "other password")).resolves.toBe("bob");
@@ -70,12 +66,11 @@ describe("api", () => {
   });
 
   it("reads the current user, signs out, and reads the selected board", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ username: "alice" }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(jsonResponse({ columns: [], cards: {} }));
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = mockFetch(
+      jsonResponse({ username: "alice" }),
+      new Response(null, { status: 204 }),
+      jsonResponse({ columns: [], cards: {} })
+    );
 
     await expect(fetchCurrentUser()).resolves.toBe("alice");
     await signOut();
@@ -89,14 +84,7 @@ describe("api", () => {
   });
 
   it("reports the sign-in error from the API", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValue(
-          jsonResponse({ detail: "Incorrect username or password." }, 401)
-        )
-    );
+    mockFetch(jsonResponse({ detail: "Incorrect username or password." }, 401));
 
     await expect(signIn("alice", "wrong")).rejects.toThrow(
       "Incorrect username or password."
@@ -104,15 +92,12 @@ describe("api", () => {
   });
 
   it("lists, creates, renames, and deletes boards", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({ boards: [{ id: "board-1", title: "My board" }] })
-      )
-      .mockResolvedValueOnce(jsonResponse({ id: "board-2", title: "Next" }, 201))
-      .mockResolvedValueOnce(jsonResponse({ id: "board-2", title: "Renamed" }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = mockFetch(
+      jsonResponse({ boards: [{ id: "board-1", title: "My board" }] }),
+      jsonResponse({ id: "board-2", title: "Next" }, 201),
+      jsonResponse({ id: "board-2", title: "Renamed" }),
+      new Response(null, { status: 204 })
+    );
 
     await expect(fetchBoards()).resolves.toEqual([
       { id: "board-1", title: "My board" },
@@ -135,15 +120,12 @@ describe("api", () => {
   });
 
   it("sends card and chat requests to the selected board", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({ id: "card-9", title: "Task", details: "" }, 201)
-      )
-      .mockResolvedValueOnce(jsonResponse({ message: "Done." }))
-      .mockResolvedValueOnce(jsonResponse({ messages: [] }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = mockFetch(
+      jsonResponse({ id: "card-9", title: "Task", details: "" }, 201),
+      jsonResponse({ message: "Done." }),
+      jsonResponse({ messages: [] }),
+      new Response(null, { status: 204 })
+    );
 
     await createCard("board 2", "col-1", "Task", "");
     await sendAIChatMessage("board 2", "Add a task.");
@@ -172,15 +154,10 @@ describe("api", () => {
   });
 
   it("passes the rate limit message through", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        jsonResponse(
-          {
-            detail: "Too many AI requests. Please wait 45 seconds and try again.",
-          },
-          429
-        )
+    mockFetch(
+      jsonResponse(
+        { detail: "Too many AI requests. Please wait 45 seconds and try again." },
+        429
       )
     );
 

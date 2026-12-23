@@ -41,12 +41,7 @@ from limits import (
     USERNAME_MIN_LENGTH,
     USERNAME_PATTERN,
 )
-from openai_client import (
-    MissingOpenAIAPIKeyError,
-    OpenAIRequestError,
-    OpenAITimeoutError,
-    check_openai,
-)
+from openai_client import OpenAIServiceError, check_openai
 from rate_limit import RateLimiter
 
 database = BoardDatabase()
@@ -98,6 +93,11 @@ async def validation_error_handler(
     return JSONResponse(
         status_code=422, content={"detail": _validation_message(exc.errors()[0])}
     )
+
+
+@app.exception_handler(OpenAIServiceError)
+async def openai_error_handler(_: Request, exc: OpenAIServiceError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
 
 BoardTitle = Annotated[
@@ -178,19 +178,12 @@ class CardMoveRequest(BaseModel):
 def current_user(
     kanban_session: Annotated[str | None, Cookie()] = None,
 ) -> User:
-    user = (
-        database.get_session_user(session_token_hash(kanban_session))
-        if kanban_session
-        else None
-    )
+    if not kanban_session:
+        raise HTTPException(status_code=401, detail="Please sign in.")
+    user = database.get_session_user(session_token_hash(kanban_session))
     if user is None:
         raise HTTPException(
-            status_code=401,
-            detail=(
-                "Your session has ended. Please sign in again."
-                if kanban_session
-                else "Please sign in."
-            ),
+            status_code=401, detail="Your session has ended. Please sign in again."
         )
     return user
 
@@ -203,6 +196,16 @@ def _user_board(user: User, board_id: str) -> Board:
     if board is None:
         raise HTTPException(status_code=404, detail="Board not found.")
     return board
+
+
+def _require_board_column(board: Board, column_id: str) -> None:
+    if column_id not in {column.id for column in board.columns}:
+        raise HTTPException(status_code=404, detail="Column not found.")
+
+
+def _require_board_card(board: Board, card_id: str) -> None:
+    if card_id not in {card.id for column in board.columns for card in column.cards}:
+        raise HTTPException(status_code=404, detail="Card not found.")
 
 
 def _check_ai_rate_limit(user: User) -> None:
@@ -245,11 +248,7 @@ def _board_json(board: Board) -> dict[str, object]:
             }
         )
         for card in column.cards:
-            cards[card.id] = {
-                "id": card.id,
-                "title": card.title,
-                "details": card.details,
-            }
+            cards[card.id] = _card_json(card)
     return {"id": board.id, "title": board.title, "columns": columns, "cards": cards}
 
 
@@ -347,8 +346,7 @@ def create_board_card(
     user: CurrentUser, board_id: str, column_id: str, request: CardCreateRequest
 ) -> dict[str, str]:
     board = _user_board(user, board_id)
-    if column_id not in {column.id for column in board.columns}:
-        raise HTTPException(status_code=404, detail="Column not found.")
+    _require_board_column(board, column_id)
     card = database.create_card(column_id, request.title, request.details)
     return _card_json(card)
 
@@ -358,9 +356,7 @@ def update_board_card(
     user: CurrentUser, board_id: str, card_id: str, request: CardUpdateRequest
 ) -> dict[str, str]:
     board = _user_board(user, board_id)
-    card = database.get_card(card_id)
-    if card is None or card.column_id not in {column.id for column in board.columns}:
-        raise HTTPException(status_code=404, detail="Card not found.")
+    _require_board_card(board, card_id)
     updated = database.update_card(card_id, request.title, request.details)
     if updated is None:
         raise HTTPException(status_code=404, detail="Card not found.")
@@ -372,12 +368,8 @@ def move_board_card(
     user: CurrentUser, board_id: str, card_id: str, request: CardMoveRequest
 ) -> dict[str, str]:
     board = _user_board(user, board_id)
-    column_ids = {column.id for column in board.columns}
-    card = database.get_card(card_id)
-    if card is None or card.column_id not in column_ids:
-        raise HTTPException(status_code=404, detail="Card not found.")
-    if request.column_id not in column_ids:
-        raise HTTPException(status_code=404, detail="Column not found.")
+    _require_board_card(board, card_id)
+    _require_board_column(board, request.column_id)
     moved = database.move_card(card_id, request.column_id, request.position)
     if moved is None:
         raise HTTPException(status_code=404, detail="Card or column not found.")
@@ -390,9 +382,7 @@ def move_board_card(
 )
 def delete_board_card(user: CurrentUser, board_id: str, card_id: str) -> Response:
     board = _user_board(user, board_id)
-    card = database.get_card(card_id)
-    if card is None or card.column_id not in {column.id for column in board.columns}:
-        raise HTTPException(status_code=404, detail="Card not found.")
+    _require_board_card(board, card_id)
     if not database.delete_card(card_id):
         raise HTTPException(status_code=404, detail="Card not found.")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -401,15 +391,7 @@ def delete_board_card(user: CurrentUser, board_id: str, card_id: str) -> Respons
 @app.get("/api/ai/check")
 async def openai_connectivity_check(user: CurrentUser) -> dict[str, str]:
     _check_ai_rate_limit(user)
-    try:
-        answer = await check_openai()
-    except MissingOpenAIAPIKeyError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except OpenAITimeoutError as error:
-        raise HTTPException(status_code=504, detail=str(error)) from error
-    except OpenAIRequestError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-    return {"answer": answer}
+    return {"answer": await check_openai()}
 
 
 @app.post("/api/boards/{board_id}/ai/chat")
@@ -426,12 +408,6 @@ async def chat_with_board(
             request.message,
             history,
         )
-    except MissingOpenAIAPIKeyError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except OpenAITimeoutError as error:
-        raise HTTPException(status_code=504, detail=str(error)) from error
-    except OpenAIRequestError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
     except InvalidAIOutputError as error:
         raise HTTPException(
             status_code=502,

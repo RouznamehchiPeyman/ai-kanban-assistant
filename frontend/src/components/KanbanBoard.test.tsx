@@ -52,6 +52,46 @@ const loadChat = async () => {
   await screen.findByText("Your conversation will appear here.");
 };
 
+const openBoard = async () => {
+  render(<KanbanBoard />);
+  await signIn();
+  await loadBoard();
+};
+
+const openBoardWithChat = async () => {
+  await openBoard();
+  await loadChat();
+};
+
+const sendChatMessage = async (message: string) => {
+  await userEvent.type(screen.getByLabelText("Message"), message);
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+};
+
+const addCard = async (column: HTMLElement, title: string, details?: string) => {
+  await userEvent.click(
+    within(column).getByRole("button", { name: /add a card/i })
+  );
+  await userEvent.type(within(column).getByPlaceholderText("Card title"), title);
+  if (details) {
+    await userEvent.type(within(column).getByPlaceholderText("Details"), details);
+  }
+  await userEvent.click(within(column).getByRole("button", { name: /add card/i }));
+};
+
+const createAccount = async (username: string, password: string) => {
+  await userEvent.type(screen.getByLabelText("Username"), username);
+  await userEvent.type(screen.getByLabelText("Password"), password);
+  await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+};
+
+const fillPastLimit = async (input: HTMLElement, limit: number) => {
+  await userEvent.clear(input);
+  await userEvent.click(input);
+  await userEvent.paste("x".repeat(limit + 1));
+  expect(input).toHaveValue("x".repeat(limit));
+};
+
 describe("KanbanBoard", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -144,9 +184,7 @@ describe("KanbanBoard", () => {
     expect(
       screen.getByRole("heading", { name: "Create your Kanban Studio account" })
     ).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText("Username"), "new-user");
-    await userEvent.type(screen.getByLabelText("Password"), "long password");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await createAccount("new-user", "long password");
     await loadBoard();
 
     expect(api.signUp).toHaveBeenCalledWith("new-user", "long password");
@@ -163,9 +201,7 @@ describe("KanbanBoard", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Create an account" })
     );
-    await userEvent.type(screen.getByLabelText("Username"), "alice");
-    await userEvent.type(screen.getByLabelText("Password"), "long password");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await createAccount("alice", "long password");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "That username is already taken."
@@ -175,9 +211,7 @@ describe("KanbanBoard", () => {
 
   it("keeps the board and reports a failed sign-out", async () => {
     api.signOut.mockRejectedValueOnce(new Error("API unavailable"));
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
+    await openBoard();
 
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
@@ -225,8 +259,7 @@ describe("KanbanBoard", () => {
     await loadBoard();
     await loadChat();
 
-    await userEvent.type(screen.getByLabelText("Message"), "Help me.");
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await sendChatMessage("Help me.");
     expect(await screen.findByText("I can help with that.")).toBeInTheDocument();
 
     const clearButton = screen.getByRole("button", { name: "Clear chat" });
@@ -249,7 +282,6 @@ describe("KanbanBoard", () => {
     await signIn();
     await loadChat();
     expect(screen.queryByText("Help me.")).not.toBeInTheDocument();
-    confirm.mockRestore();
   });
 
   it("keeps chat visible and reports a clear-history failure", async () => {
@@ -257,7 +289,7 @@ describe("KanbanBoard", () => {
       { role: "user", content: "Keep this message." },
     ]);
     api.clearAIChatHistory.mockRejectedValue(new Error("API unavailable"));
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<KanbanBoard />);
     await signIn();
 
@@ -269,7 +301,6 @@ describe("KanbanBoard", () => {
       "Could not clear chat: API unavailable"
     );
     expect(screen.getByText("Keep this message.")).toBeInTheDocument();
-    confirm.mockRestore();
   });
 
   it("shows a loading state while the board request is pending", async () => {
@@ -325,9 +356,7 @@ describe("KanbanBoard", () => {
   });
 
   it("renames a column through the API", async () => {
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
+    await openBoard();
 
     const column = getFirstColumn();
     const input = within(column).getByLabelText("Column title");
@@ -346,21 +375,9 @@ describe("KanbanBoard", () => {
   });
 
   it("adds a card through the API and deletes it", async () => {
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
+    await openBoard();
     const column = getFirstColumn();
-    await userEvent.click(
-      within(column).getByRole("button", { name: /add a card/i })
-    );
-    await userEvent.type(
-      within(column).getByPlaceholderText("Card title"),
-      "New card"
-    );
-    await userEvent.type(within(column).getByPlaceholderText("Details"), "Notes");
-    await userEvent.click(
-      within(column).getByRole("button", { name: /add card/i })
-    );
+    await addCard(column, "New card", "Notes");
 
     expect(await within(column).findByText("New card")).toBeInTheDocument();
     expect(api.createCard).toHaveBeenCalledWith(
@@ -378,9 +395,7 @@ describe("KanbanBoard", () => {
   });
 
   it("edits a card through the API", async () => {
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
+    await openBoard();
 
     const column = getFirstColumn();
     const card = within(column).getByTestId(
@@ -412,20 +427,9 @@ describe("KanbanBoard", () => {
 
   it("keeps the existing card visible and reports a failed save", async () => {
     api.createCard.mockRejectedValueOnce(new Error("API unavailable"));
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
+    await openBoard();
     const column = getFirstColumn();
-    await userEvent.click(
-      within(column).getByRole("button", { name: /add a card/i })
-    );
-    await userEvent.type(
-      within(column).getByPlaceholderText("Card title"),
-      "Unsaved card"
-    );
-    await userEvent.click(
-      within(column).getByRole("button", { name: /add card/i })
-    );
+    await addCard(column, "Unsaved card");
 
     expect(await screen.findByTestId("api-error")).toHaveTextContent(
       "Could not save your change: API unavailable"
@@ -462,16 +466,9 @@ describe("KanbanBoard", () => {
         resolveChat = resolve;
       })
     );
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
-    await loadChat();
+    await openBoardWithChat();
 
-    await userEvent.type(
-      screen.getByLabelText("Message"),
-      "Create two planning cards."
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await sendChatMessage("Create two planning cards.");
 
     expect(await screen.findByText("Thinking...")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear chat" })).toBeDisabled();
@@ -500,13 +497,9 @@ describe("KanbanBoard", () => {
     api.fetchBoard
       .mockResolvedValueOnce(structuredClone(initialData))
       .mockResolvedValueOnce(updatedBoard);
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
-    await loadChat();
+    await openBoardWithChat();
 
-    await userEvent.type(screen.getByLabelText("Message"), "Update the board.");
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await sendChatMessage("Update the board.");
 
     const column = getFirstColumn();
     expect(
@@ -525,12 +518,8 @@ describe("KanbanBoard", () => {
 
   it("shows a clear error when chat submission fails", async () => {
     api.sendAIChatMessage.mockRejectedValueOnce(new Error("AI is unavailable"));
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
-    await loadChat();
-    await userEvent.type(screen.getByLabelText("Message"), "Help me.");
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await openBoardWithChat();
+    await sendChatMessage("Help me.");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not send your message: AI is unavailable"
@@ -542,13 +531,9 @@ describe("KanbanBoard", () => {
     api.sendAIChatMessage.mockRejectedValueOnce(
       new Error("Too many AI requests. Please wait 45 seconds and try again.")
     );
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
-    await loadChat();
+    await openBoardWithChat();
 
-    await userEvent.type(screen.getByLabelText("Message"), "One more change.");
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await sendChatMessage("One more change.");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not send your message: Too many AI requests. Please wait 45 seconds and try again."
@@ -559,18 +544,11 @@ describe("KanbanBoard", () => {
 
   it("caps sign-in and board title inputs at their length limits", async () => {
     render(<KanbanBoard />);
-    const pastLimit = async (input: HTMLElement, limit: number) => {
-      await userEvent.clear(input);
-      await userEvent.click(input);
-      await userEvent.paste("x".repeat(limit + 1));
-      expect(input).toHaveValue("x".repeat(limit));
-    };
-
-    await pastLimit(await screen.findByLabelText("Username"), USERNAME_MAX_LENGTH);
-    await pastLimit(screen.getByLabelText("Password"), PASSWORD_MAX_LENGTH);
+    await fillPastLimit(await screen.findByLabelText("Username"), USERNAME_MAX_LENGTH);
+    await fillPastLimit(screen.getByLabelText("Password"), PASSWORD_MAX_LENGTH);
     await userEvent.click(screen.getByRole("button", { name: "Create an account" }));
-    await pastLimit(screen.getByLabelText("Username"), USERNAME_MAX_LENGTH);
-    await pastLimit(screen.getByLabelText("Password"), PASSWORD_MAX_LENGTH);
+    await fillPastLimit(screen.getByLabelText("Username"), USERNAME_MAX_LENGTH);
+    await fillPastLimit(screen.getByLabelText("Password"), PASSWORD_MAX_LENGTH);
 
     await userEvent.click(
       screen.getByRole("button", { name: "I already have an account" })
@@ -579,22 +557,12 @@ describe("KanbanBoard", () => {
     await userEvent.clear(screen.getByLabelText("Password"));
     await signIn();
     await loadBoard();
-    await pastLimit(screen.getByLabelText("Board title"), BOARD_TITLE_MAX_LENGTH);
+    await fillPastLimit(screen.getByLabelText("Board title"), BOARD_TITLE_MAX_LENGTH);
   });
 
   it("caps board and chat inputs at their length limits", async () => {
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
-    await loadChat();
+    await openBoardWithChat();
     const column = getFirstColumn();
-
-    const fillPastLimit = async (input: HTMLElement, limit: number) => {
-      await userEvent.clear(input);
-      await userEvent.click(input);
-      await userEvent.paste("x".repeat(limit + 1));
-      expect(input).toHaveValue("x".repeat(limit));
-    };
 
     await userEvent.click(
       within(column).getByRole("button", { name: /add a card/i })
@@ -615,9 +583,7 @@ describe("KanbanBoard", () => {
   });
 
   it("does not save whitespace-only card or column titles", async () => {
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
+    await openBoard();
     const column = getFirstColumn();
     const firstCard = initialData.cards[initialData.columns[0].cardIds[0]];
 
@@ -638,21 +604,12 @@ describe("KanbanBoard", () => {
     expect(api.editCard).not.toHaveBeenCalled();
     expect(titleInput).toBeInTheDocument();
 
-    await userEvent.click(
-      within(column).getByRole("button", { name: /add a card/i })
-    );
-    await userEvent.type(within(column).getByPlaceholderText("Card title"), "   ");
-    await userEvent.click(
-      within(column).getByRole("button", { name: /add card/i })
-    );
+    await addCard(column, "   ");
     expect(api.createCard).not.toHaveBeenCalled();
   });
 
   it("does not send a whitespace-only chat message", async () => {
-    render(<KanbanBoard />);
-    await signIn();
-    await loadBoard();
-    await loadChat();
+    await openBoardWithChat();
 
     await userEvent.type(screen.getByLabelText("Message"), "   ");
 
@@ -685,9 +642,7 @@ describe("KanbanBoard", () => {
     });
 
     it("opens the first board and switches to another board", async () => {
-      render(<KanbanBoard />);
-      await signIn();
-      await loadBoard();
+      await openBoard();
       expect(api.fetchBoard).toHaveBeenCalledWith("board-1");
       expect(screen.getByLabelText("Board")).toHaveValue("board-1");
 
@@ -699,16 +654,7 @@ describe("KanbanBoard", () => {
       expect(screen.queryByText("Align roadmap themes")).not.toBeInTheDocument();
 
       const column = getFirstColumn();
-      await userEvent.click(
-        within(column).getByRole("button", { name: /add a card/i })
-      );
-      await userEvent.type(
-        within(column).getByPlaceholderText("Card title"),
-        "Launch task"
-      );
-      await userEvent.click(
-        within(column).getByRole("button", { name: /add card/i })
-      );
+      await addCard(column, "Launch task");
       expect(await within(column).findByText("Launch task")).toBeInTheDocument();
       expect(api.createCard).toHaveBeenCalledWith(
         "board-2",
@@ -718,8 +664,7 @@ describe("KanbanBoard", () => {
       );
 
       await loadChat();
-      await userEvent.type(screen.getByLabelText("Message"), "Help.");
-      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      await sendChatMessage("Help.");
       await screen.findByText("I can help with that.");
       expect(api.sendAIChatMessage).toHaveBeenCalledWith("board-2", "Help.");
       expect(api.fetchBoard).toHaveBeenLastCalledWith("board-2");
@@ -729,7 +674,7 @@ describe("KanbanBoard", () => {
       api.fetchAIChatHistory.mockImplementation(async (boardId: string) => [
         { role: "user", content: `Question about ${boardId}` },
       ]);
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      vi.spyOn(window, "confirm").mockReturnValue(true);
       render(<KanbanBoard />);
       await signIn();
       expect(await screen.findByText("Question about board-1")).toBeInTheDocument();
@@ -746,7 +691,6 @@ describe("KanbanBoard", () => {
       await userEvent.click(screen.getByRole("button", { name: "Clear chat" }));
       await loadChat();
       expect(api.clearAIChatHistory).toHaveBeenCalledWith("board-2");
-      confirm.mockRestore();
     });
 
     it("ignores an AI reply for a board the user has left", async () => {
@@ -756,13 +700,9 @@ describe("KanbanBoard", () => {
           resolveChat = resolve;
         })
       );
-      render(<KanbanBoard />);
-      await signIn();
-      await loadBoard();
-      await loadChat();
+      await openBoardWithChat();
 
-      await userEvent.type(screen.getByLabelText("Message"), "Change board one.");
-      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      await sendChatMessage("Change board one.");
       await screen.findByText("Thinking...");
       await userEvent.selectOptions(screen.getByLabelText("Board"), "board-2");
       expect(await screen.findByDisplayValue("Launch Backlog")).toBeInTheDocument();
@@ -787,9 +727,7 @@ describe("KanbanBoard", () => {
             : initialData
         )
       );
-      render(<KanbanBoard />);
-      await signIn();
-      await loadBoard();
+      await openBoard();
 
       await userEvent.click(screen.getByRole("button", { name: "New board" }));
 
@@ -804,9 +742,7 @@ describe("KanbanBoard", () => {
     });
 
     it("renames the current board", async () => {
-      render(<KanbanBoard />);
-      await signIn();
-      await loadBoard();
+      await openBoard();
 
       const title = screen.getByLabelText("Board title");
       await userEvent.clear(title);
@@ -821,9 +757,7 @@ describe("KanbanBoard", () => {
 
     it("keeps the old board title when a rename fails", async () => {
       api.renameBoard.mockRejectedValueOnce(new Error("API unavailable"));
-      render(<KanbanBoard />);
-      await signIn();
-      await loadBoard();
+      await openBoard();
 
       const title = screen.getByLabelText("Board title");
       await userEvent.clear(title);
@@ -838,9 +772,7 @@ describe("KanbanBoard", () => {
 
     it("confirms before deleting a board and opens the remaining one", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      render(<KanbanBoard />);
-      await signIn();
-      await loadBoard();
+      await openBoard();
 
       await userEvent.click(screen.getByRole("button", { name: "Delete board" }));
       expect(confirm).toHaveBeenCalledWith(
@@ -855,7 +787,6 @@ describe("KanbanBoard", () => {
       expect(await screen.findByDisplayValue("Launch Backlog")).toBeInTheDocument();
       expect(screen.queryByRole("option", { name: "My board" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Delete board" })).toBeDisabled();
-      confirm.mockRestore();
     });
   });
 });

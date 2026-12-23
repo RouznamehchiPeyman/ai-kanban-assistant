@@ -1,5 +1,5 @@
 from app import database
-from conftest import PASSWORD, first_board
+from conftest import PASSWORD, first_board, sign_up
 from limits import (
     CARD_DETAILS_MAX_LENGTH,
     CARD_TITLE_MAX_LENGTH,
@@ -12,9 +12,7 @@ def test_startup_creates_database_without_users(anonymous_client) -> None:
     assert database.get_user_by_username("user") is None
 
 
-def test_sign_up_creates_a_starter_board(client) -> None:
-    user = database.get_user_by_username("user")
-    assert user is not None
+def test_sign_up_creates_a_starter_board(user) -> None:
     assert [board.title for board in database.list_boards(user.id)] == ["My board"]
     assert len(first_board(user.id).columns) == 5
 
@@ -149,9 +147,7 @@ def test_api_keeps_users_boards_and_cards_isolated(client, board_url: str) -> No
     primary_column_id = primary_board["columns"][0]["id"]
     primary_card_id = primary_board["columns"][0]["cardIds"][0]
 
-    assert client.post(
-        "/api/auth/signup", json={"username": "another", "password": PASSWORD}
-    ).status_code == 201
+    assert sign_up(client, "another").status_code == 201
     another_boards = client.get("/api/boards").json()["boards"]
     assert [board["id"] for board in another_boards] != [primary_board["id"]]
     another_url = f"/api/boards/{another_boards[0]['id']}"

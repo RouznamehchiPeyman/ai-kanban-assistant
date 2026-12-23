@@ -34,13 +34,13 @@ import {
   renameColumn as renameColumnRequest,
   signOut,
 } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import {
   moveCard as reorderCard,
   type BoardData,
   type BoardSummary,
+  type Column,
 } from "@/lib/kanban";
-
-type SaveResult<T> = { ok: true; value: T } | { ok: false };
 
 const collisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args).filter(
@@ -53,9 +53,6 @@ const collisionDetection: CollisionDetection = (args) => {
     (collision) => collision.id !== args.active.id
   );
 };
-
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : "An unexpected error occurred.";
 
 export const KanbanBoard = () => {
   const [boards, setBoards] = useState<BoardSummary[]>([]);
@@ -76,11 +73,11 @@ export const KanbanBoard = () => {
     })
   );
 
-  const loadBoard = useCallback(async (boardId: string) => {
+  const load = useCallback(async (readBoard: () => Promise<BoardData>) => {
     setIsLoading(true);
     setError(null);
     try {
-      setBoard(await fetchBoard(boardId));
+      setBoard(await readBoard());
       return true;
     } catch (reason) {
       setError(`Could not load your board: ${errorMessage(reason)}`);
@@ -90,19 +87,17 @@ export const KanbanBoard = () => {
     }
   }, []);
 
-  const loadBoards = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const summaries = await fetchBoards();
-      setBoards(summaries);
-      setBoard(await fetchBoard(summaries[0].id));
-    } catch (reason) {
-      setError(`Could not load your board: ${errorMessage(reason)}`);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const loadBoard = (boardId: string) => load(() => fetchBoard(boardId));
+
+  const loadFirstBoard = useCallback(
+    () =>
+      load(async () => {
+        const summaries = await fetchBoards();
+        setBoards(summaries);
+        return fetchBoard(summaries[0].id);
+      }),
+    [load]
+  );
 
   useEffect(() => {
     void fetchCurrentUser()
@@ -113,222 +108,9 @@ export const KanbanBoard = () => {
   const isSignedIn = username !== null;
   useEffect(() => {
     if (isSignedIn) {
-      void loadBoards();
+      void loadFirstBoard();
     }
-  }, [isSignedIn, loadBoards]);
-
-  const save = async <T,>(
-    operation: () => Promise<T>
-  ): Promise<SaveResult<T>> => {
-    setIsSaving(true);
-    setError(null);
-    try {
-      return { ok: true, value: await operation() };
-    } catch (reason) {
-      setError(`Could not save your change: ${errorMessage(reason)}`);
-      return { ok: false };
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveCardId(String(event.active.id));
-  };
-
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
-    setActiveCardId(null);
-
-    if (!board || !over || active.id === over.id) {
-      return;
-    }
-
-    const activeId = String(active.id);
-    const nextColumns = reorderCard(
-      board.columns,
-      activeId,
-      String(over.id)
-    );
-    const targetColumn = nextColumns.find((column) =>
-      column.cardIds.includes(activeId)
-    );
-    if (!targetColumn) {
-      return;
-    }
-
-    const targetPosition = targetColumn.cardIds.indexOf(activeId);
-    const sourceColumn = board.columns.find((column) =>
-      column.cardIds.includes(activeId)
-    );
-    if (
-      sourceColumn?.id === targetColumn.id &&
-      sourceColumn.cardIds.indexOf(activeId) === targetPosition
-    ) {
-      return;
-    }
-
-    const previousColumns = board.columns;
-    setBoard((current) =>
-      current ? { ...current, columns: nextColumns } : current
-    );
-    const result = await save(() =>
-      moveCardRequest(board.id, activeId, targetColumn.id, targetPosition)
-    );
-    if (!result.ok) {
-      setBoard((current) =>
-        current ? { ...current, columns: previousColumns } : current
-      );
-    }
-  };
-
-  const handleRenameColumn = async (columnId: string, title: string) => {
-    if (!board) {
-      return false;
-    }
-    const result = await save(() =>
-      renameColumnRequest(board.id, columnId, title)
-    );
-    if (!result.ok) {
-      return false;
-    }
-    setBoard((current) =>
-      current
-        ? {
-            ...current,
-            columns: current.columns.map((column) =>
-              column.id === columnId ? { ...column, title } : column
-            ),
-          }
-        : current
-    );
-    return true;
-  };
-
-  const handleAddCard = async (
-    columnId: string,
-    title: string,
-    details: string
-  ) => {
-    if (!board) {
-      return false;
-    }
-    const result = await save(() =>
-      createCardRequest(board.id, columnId, title, details)
-    );
-    if (!result.ok) {
-      return false;
-    }
-    const card = result.value;
-    setBoard((current) =>
-      current
-        ? {
-            ...current,
-            cards: { ...current.cards, [card.id]: card },
-            columns: current.columns.map((column) =>
-              column.id === columnId
-                ? { ...column, cardIds: [...column.cardIds, card.id] }
-                : column
-            ),
-          }
-        : current
-    );
-    return true;
-  };
-
-  const handleUpdateCard = async (
-    cardId: string,
-    title: string,
-    details: string
-  ) => {
-    if (!board) {
-      return false;
-    }
-    const result = await save(() =>
-      editCardRequest(board.id, cardId, title, details)
-    );
-    if (!result.ok) {
-      return false;
-    }
-    const card = result.value;
-    setBoard((current) =>
-      current
-        ? { ...current, cards: { ...current.cards, [card.id]: card } }
-        : current
-    );
-    return true;
-  };
-
-  const handleDeleteCard = async (columnId: string, cardId: string) => {
-    if (!board) {
-      return;
-    }
-    const result = await save(() => deleteCardRequest(board.id, cardId));
-    if (!result.ok) {
-      return;
-    }
-    setBoard((current) =>
-      current
-        ? {
-            ...current,
-            cards: Object.fromEntries(
-              Object.entries(current.cards).filter(([id]) => id !== cardId)
-            ),
-            columns: current.columns.map((column) =>
-              column.id === columnId
-                ? {
-                    ...column,
-                    cardIds: column.cardIds.filter((id) => id !== cardId),
-                  }
-                : column
-            ),
-          }
-        : current
-    );
-  };
-
-  const handleCreateBoard = async () => {
-    const result = await save(() => createBoardRequest("Untitled board"));
-    if (result.ok) {
-      setBoards((current) => [...current, result.value]);
-      await loadBoard(result.value.id);
-    }
-  };
-
-  const handleRenameBoard = async (title: string) => {
-    if (!board) {
-      return false;
-    }
-    const boardId = board.id;
-    const result = await save(() => renameBoardRequest(boardId, title));
-    if (!result.ok) {
-      return false;
-    }
-    setBoards((current) =>
-      current.map((item) => (item.id === boardId ? { ...item, title } : item))
-    );
-    setBoard((current) =>
-      current?.id === boardId ? { ...current, title } : current
-    );
-    return true;
-  };
-
-  const handleDeleteBoard = async () => {
-    if (
-      !board ||
-      !window.confirm(`Delete the board "${board.title}" and all of its cards?`)
-    ) {
-      return;
-    }
-    const boardId = board.id;
-    const result = await save(() => deleteBoardRequest(boardId));
-    if (!result.ok) {
-      return;
-    }
-    const remaining = boards.filter((item) => item.id !== boardId);
-    setBoards(remaining);
-    await loadBoard(remaining[0].id);
-  };
+  }, [isSignedIn, loadFirstBoard]);
 
   const handleSignIn = (signedInUsername: string) => {
     setIsLoading(true);
@@ -374,7 +156,7 @@ export const KanbanBoard = () => {
               </p>
               <button
                 type="button"
-                onClick={() => void loadBoards()}
+                onClick={() => void loadFirstBoard()}
                 className="mt-5 rounded-full bg-[var(--secondary-purple)] px-5 py-3 text-sm font-semibold text-white"
               >
                 Try again
@@ -392,6 +174,145 @@ export const KanbanBoard = () => {
       </main>
     );
   }
+
+  const save = async (operation: () => Promise<void>) => {
+    setIsSaving(true);
+    setError(null);
+    try {
+      await operation();
+      return true;
+    } catch (reason) {
+      setError(`Could not save your change: ${errorMessage(reason)}`);
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const updateBoard = (update: (current: BoardData) => BoardData) =>
+    setBoard((current) => current && update(current));
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveCardId(String(event.active.id));
+  };
+
+  const handleDragEnd = async ({ active, over }: DragEndEvent) => {
+    setActiveCardId(null);
+    if (!over) {
+      return;
+    }
+
+    const cardId = String(active.id);
+    const hasCard = (column: Column) => column.cardIds.includes(cardId);
+    const previousColumns = board.columns;
+    const nextColumns = reorderCard(previousColumns, cardId, String(over.id));
+    const sourceColumn = previousColumns.find(hasCard);
+    const targetColumn = nextColumns.find(hasCard);
+    if (!sourceColumn || !targetColumn) {
+      return;
+    }
+
+    const targetPosition = targetColumn.cardIds.indexOf(cardId);
+    if (
+      sourceColumn.id === targetColumn.id &&
+      sourceColumn.cardIds.indexOf(cardId) === targetPosition
+    ) {
+      return;
+    }
+
+    updateBoard((current) => ({ ...current, columns: nextColumns }));
+    const saved = await save(() =>
+      moveCardRequest(board.id, cardId, targetColumn.id, targetPosition)
+    );
+    if (!saved) {
+      updateBoard((current) => ({ ...current, columns: previousColumns }));
+    }
+  };
+
+  const handleRenameColumn = (columnId: string, title: string) =>
+    save(async () => {
+      await renameColumnRequest(board.id, columnId, title);
+      updateBoard((current) => ({
+        ...current,
+        columns: current.columns.map((column) =>
+          column.id === columnId ? { ...column, title } : column
+        ),
+      }));
+    });
+
+  const handleAddCard = (columnId: string, title: string, details: string) =>
+    save(async () => {
+      const card = await createCardRequest(board.id, columnId, title, details);
+      updateBoard((current) => ({
+        ...current,
+        cards: { ...current.cards, [card.id]: card },
+        columns: current.columns.map((column) =>
+          column.id === columnId
+            ? { ...column, cardIds: [...column.cardIds, card.id] }
+            : column
+        ),
+      }));
+    });
+
+  const handleUpdateCard = (cardId: string, title: string, details: string) =>
+    save(async () => {
+      const card = await editCardRequest(board.id, cardId, title, details);
+      updateBoard((current) => ({
+        ...current,
+        cards: { ...current.cards, [card.id]: card },
+      }));
+    });
+
+  const handleDeleteCard = (columnId: string, cardId: string) =>
+    save(async () => {
+      await deleteCardRequest(board.id, cardId);
+      updateBoard((current) => ({
+        ...current,
+        cards: Object.fromEntries(
+          Object.entries(current.cards).filter(([id]) => id !== cardId)
+        ),
+        columns: current.columns.map((column) =>
+          column.id === columnId
+            ? {
+                ...column,
+                cardIds: column.cardIds.filter((id) => id !== cardId),
+              }
+            : column
+        ),
+      }));
+    });
+
+  const handleCreateBoard = () =>
+    save(async () => {
+      const created = await createBoardRequest("Untitled board");
+      setBoards((current) => [...current, created]);
+      await loadBoard(created.id);
+    });
+
+  const handleRenameBoard = (title: string) =>
+    save(async () => {
+      await renameBoardRequest(board.id, title);
+      setBoards((current) =>
+        current.map((item) =>
+          item.id === board.id ? { ...item, title } : item
+        )
+      );
+      updateBoard((current) => ({ ...current, title }));
+    });
+
+  const handleDeleteBoard = async () => {
+    if (
+      !window.confirm(`Delete the board "${board.title}" and all of its cards?`)
+    ) {
+      return;
+    }
+    await save(async () => {
+      await deleteBoardRequest(board.id);
+      const remaining = boards.filter((item) => item.id !== board.id);
+      setBoards(remaining);
+      await loadBoard(remaining[0].id);
+    });
+  };
 
   const activeCard = activeCardId ? board.cards[activeCardId] : null;
   const isBusy = isLoading || isSaving;
@@ -467,7 +388,7 @@ export const KanbanBoard = () => {
           </div>
         </header>
 
-        {(isLoading || isSaving) && (
+        {isBusy && (
           <p role="status" className="mt-6 text-sm text-[var(--gray-text)]">
             {isLoading ? "Loading board..." : "Saving..."}
           </p>

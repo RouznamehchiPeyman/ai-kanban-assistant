@@ -12,21 +12,10 @@
   --shadow: 0 18px 40px rgba(3, 33, 71, 0.12);
 }
 
-@theme inline {
-  --color-background: var(--surface);
-  --color-foreground: var(--navy-dark);
-  --font-sans: var(--font-body);
-}
-
-* {
-  box-sizing: border-box;
-}
-
 body {
   background: var(--surface);
   color: var(--navy-dark);
   font-family: var(--font-body), "Segoe UI", sans-serif;
-  margin: 0;
 }
 
 .font-display {

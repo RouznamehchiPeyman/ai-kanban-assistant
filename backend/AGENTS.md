@@ -9,12 +9,12 @@ This directory contains the FastAPI backend and SQLite data layer. The API owns 
 - `app.py` creates the FastAPI app, initializes SQLite at startup, and defines the auth, board, and AI chat routes. It also turns validation errors into one readable sentence and applies the AI rate limit.
 - `auth.py` hashes and verifies passwords with salted `hashlib.scrypt`, and creates session tokens and their SHA-256 hashes.
 - `database.py` defines the SQLite schema, migrations, data models, user and session storage, board/card operations, and per-board chat history.
-- `openai_client.py` calls the OpenAI Responses API, reads `OPENAI_API_KEY` and `OPENAI_MODEL`, and maps missing-key, timeout, and request failures to errors with user-facing messages.
+- `openai_client.py` calls the OpenAI Responses API, reads `OPENAI_API_KEY` and `OPENAI_MODEL`, and maps missing-key, timeout, and request failures to errors with user-facing messages and HTTP status codes.
 - `ai_chat.py` builds the board-aware prompt and Structured Output schema and validates the AI response with Pydantic.
 - `limits.py` defines the input length limits (usernames, passwords, board, column, and card titles, card details, chat messages) and the AI rate limit. Request models and AI operations apply the lengths after trimming.
 - `rate_limit.py` is an in-memory sliding-window limiter keyed by user id.
 - `static/` holds the Next.js export served from `/`. The Docker build creates it; it is gitignored.
-- `conftest.py` provides test clients with a temporary database, a signed-up user, and a fresh rate limiter.
+- `conftest.py` provides test clients with a temporary database, a signed-up user, and a fresh rate limiter, plus the shared sign-up and OpenAI mock helpers.
 - `test_app.py` tests startup, the board read shape, the column and card routes, and isolation between users.
 - `test_auth.py` tests password hashing, sign-up, sign-in, sign-out, session expiry, protected routes, claiming a legacy account, and privacy between users.
 - `test_boards.py` tests creating, listing, reading, renaming, and deleting boards, keeping cards on their own board, and board ownership checks.

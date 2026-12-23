@@ -12,7 +12,6 @@ export default defineConfig({
       reporter: ["text", "html"],
     },
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
-    exclude: ["node_modules", "tests"],
   },
   resolve: {
     alias: {

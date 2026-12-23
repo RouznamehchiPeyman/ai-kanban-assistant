@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 DATABASE_PATH = Path(
     os.environ.get(
         "KANBAN_DATABASE_PATH",
-        str(Path(__file__).parent / "data" / "kanban.sqlite3"),
+        Path(__file__).parent / "data" / "kanban.sqlite3",
     )
 )
 SESSION_LIFETIME_DAYS = 7
@@ -193,7 +193,7 @@ class InvalidBoardOperationError(ValueError):
 
 class BoardDatabase:
     def __init__(self, path: Path = DATABASE_PATH):
-        self.path = Path(path)
+        self.path = path
 
     @contextmanager
     def _connection(
@@ -218,24 +218,16 @@ class BoardDatabase:
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
-            board_columns = {
-                row["name"] for row in connection.execute("PRAGMA table_info(boards)")
-            }
+            board_columns = self._column_names(connection, "boards")
             if board_columns and "title" not in board_columns:
                 connection.execute("PRAGMA foreign_keys = OFF")
                 connection.executescript(BOARDS_MIGRATION)
                 connection.execute("PRAGMA foreign_keys = ON")
-            chat_columns = {
-                row["name"]
-                for row in connection.execute("PRAGMA table_info(ai_chat_messages)")
-            }
+            chat_columns = self._column_names(connection, "ai_chat_messages")
             if chat_columns and "board_id" not in chat_columns:
                 connection.executescript(CHAT_MESSAGES_MIGRATION)
             connection.executescript(SCHEMA)
-            user_columns = {
-                row["name"] for row in connection.execute("PRAGMA table_info(users)")
-            }
-            if "password_hash" not in user_columns:
+            if "password_hash" not in self._column_names(connection, "users"):
                 connection.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
 
     def create_user(self, username: str, password_hash: str) -> User | None:
@@ -404,14 +396,13 @@ class BoardDatabase:
                 """,
                 (card_id, column_id, title, details, position),
             )
-            row = connection.execute(
-                "SELECT id, column_id, title, details, position "
-                "FROM cards WHERE id = ?",
-                (card_id,),
-            ).fetchone()
-            card = self._card_from_row(row)
-            assert card is not None
-            return card
+            return Card(
+                id=card_id,
+                column_id=column_id,
+                title=title,
+                details=details,
+                position=position,
+            )
 
     def get_card(
         self, card_id: str, *, connection: sqlite3.Connection | None = None
@@ -433,39 +424,26 @@ class BoardDatabase:
         connection: sqlite3.Connection | None = None,
     ) -> Card | None:
         with self._connection(connection) as connection:
-            result = connection.execute(
+            connection.execute(
                 "UPDATE cards SET title = ?, details = ? WHERE id = ?",
                 (title, details, card_id),
             )
-            if result.rowcount == 0:
-                return None
-            row = connection.execute(
-                "SELECT id, column_id, title, details, position "
-                "FROM cards WHERE id = ?",
-                (card_id,),
-            ).fetchone()
-            return self._card_from_row(row)
+            return self.get_card(card_id, connection=connection)
 
     def delete_card(
         self, card_id: str, *, connection: sqlite3.Connection | None = None
     ) -> bool:
         with self._connection(connection) as connection:
-            row = connection.execute(
-                "SELECT column_id, position FROM cards WHERE id = ?", (card_id,)
-            ).fetchone()
-            if row is None:
+            card = self.get_card(card_id, connection=connection)
+            if card is None:
                 return False
 
-            column_id = row["column_id"]
             connection.execute("DELETE FROM cards WHERE id = ?", (card_id,))
-            remaining_ids = [
-                item["id"]
-                for item in connection.execute(
-                    "SELECT id FROM cards WHERE column_id = ? ORDER BY position",
-                    (column_id,),
-                )
-            ]
-            self._rewrite_card_order(connection, column_id, remaining_ids)
+            self._rewrite_card_order(
+                connection,
+                card.column_id,
+                self._ordered_card_ids(connection, card.column_id),
+            )
             return True
 
     def move_card(
@@ -477,64 +455,41 @@ class BoardDatabase:
         connection: sqlite3.Connection | None = None,
     ) -> Card | None:
         with self._connection(connection) as connection:
-            card_row = connection.execute(
-                "SELECT id, column_id, position FROM cards WHERE id = ?",
-                (card_id,),
+            card = self.get_card(card_id, connection=connection)
+            if card is None:
+                return None
+            shared_board = connection.execute(
+                """
+                SELECT 1 FROM columns AS source
+                JOIN columns AS target ON target.board_id = source.board_id
+                WHERE source.id = ? AND target.id = ?
+                """,
+                (card.column_id, target_column_id),
             ).fetchone()
-            target_row = connection.execute(
-                "SELECT board_id FROM columns WHERE id = ?", (target_column_id,)
-            ).fetchone()
-            if card_row is None or target_row is None:
+            if shared_board is None:
                 return None
 
-            source_column_id = card_row["column_id"]
-            source_board = connection.execute(
-                "SELECT board_id FROM columns WHERE id = ?", (source_column_id,)
-            ).fetchone()
-            if source_board is None:
-                return None
-            if source_board["board_id"] != target_row["board_id"]:
-                return None
-
-            source_ids = [
-                row["id"]
-                for row in connection.execute(
-                    "SELECT id FROM cards WHERE column_id = ? ORDER BY position",
-                    (source_column_id,),
-                )
-            ]
-            if source_column_id == target_column_id:
-                source_ids.remove(card_id)
-                insert_at = self._bounded_position(position, len(source_ids))
-                source_ids.insert(insert_at, card_id)
-                self._rewrite_card_order(connection, source_column_id, source_ids)
+            target_ids = self._ordered_card_ids(connection, target_column_id)
+            if card.column_id == target_column_id:
+                target_ids.remove(card_id)
             else:
-                target_ids = [
-                    row["id"]
-                    for row in connection.execute(
-                        "SELECT id FROM cards WHERE column_id = ? ORDER BY position",
-                        (target_column_id,),
-                    )
-                ]
-                source_ids.remove(card_id)
-                insert_at = self._bounded_position(position, len(target_ids))
-                target_ids.insert(insert_at, card_id)
-
                 connection.execute(
                     "UPDATE cards SET column_id = ?, position = "
                     "(SELECT COALESCE(MAX(position), -1) + 1 FROM cards "
                     "WHERE column_id = ?) WHERE id = ?",
                     (target_column_id, target_column_id, card_id),
                 )
-                self._rewrite_card_order(connection, source_column_id, source_ids)
-                self._rewrite_card_order(connection, target_column_id, target_ids)
+                self._rewrite_card_order(
+                    connection,
+                    card.column_id,
+                    self._ordered_card_ids(connection, card.column_id),
+                )
 
-            row = connection.execute(
-                "SELECT id, column_id, title, details, position "
-                "FROM cards WHERE id = ?",
-                (card_id,),
-            ).fetchone()
-            return self._card_from_row(row)
+            end = len(target_ids)
+            insert_at = end if position is None else min(position, end)
+            target_ids.insert(insert_at, card_id)
+            self._rewrite_card_order(connection, target_column_id, target_ids)
+            return self.get_card(card_id, connection=connection)
 
     def get_recent_ai_messages(
         self, board_id: str, limit: int = 10
@@ -602,8 +557,8 @@ class BoardDatabase:
                 )
             }
             for operation in operations:
+                self._require_ids_on_board(operation, column_ids, connection)
                 if operation.type == "create_card":
-                    self._require_board_column(operation.column_id, column_ids)
                     self.create_card(
                         operation.column_id,
                         operation.title,
@@ -611,7 +566,6 @@ class BoardDatabase:
                         connection=connection,
                     )
                 elif operation.type == "edit_card":
-                    self._require_board_card(operation.card_id, column_ids, connection)
                     self.update_card(
                         operation.card_id,
                         operation.title,
@@ -619,8 +573,6 @@ class BoardDatabase:
                         connection=connection,
                     )
                 elif operation.type == "move_card":
-                    self._require_board_card(operation.card_id, column_ids, connection)
-                    self._require_board_column(operation.column_id, column_ids)
                     self.move_card(
                         operation.card_id,
                         operation.column_id,
@@ -628,10 +580,8 @@ class BoardDatabase:
                         connection=connection,
                     )
                 elif operation.type == "delete_card":
-                    self._require_board_card(operation.card_id, column_ids, connection)
                     self.delete_card(operation.card_id, connection=connection)
                 elif operation.type == "rename_column":
-                    self._require_board_column(operation.column_id, column_ids)
                     self.rename_column(
                         board_id,
                         operation.column_id,
@@ -646,8 +596,7 @@ class BoardDatabase:
                 board_id, "assistant", assistant_message, connection=connection
             )
             board = self._get_board(connection, board_id)
-            if board is None:
-                raise InvalidBoardOperationError("The user's board no longer exists.")
+            assert board is not None
             return board
 
     def save_ai_chat_message(
@@ -667,43 +616,40 @@ class BoardDatabase:
                 (board_id, role, content),
             )
 
-    def _require_board_card(
-        self, card_id: str, column_ids: set[str], connection: sqlite3.Connection
+    def _require_ids_on_board(
+        self,
+        operation: "BoardOperation",
+        column_ids: set[str],
+        connection: sqlite3.Connection,
     ) -> None:
-        card = self.get_card(card_id, connection=connection)
-        if card is None or card.column_id not in column_ids:
-            raise self._invalid_operation_id()
-
-    @classmethod
-    def _require_board_column(cls, column_id: str, column_ids: set[str]) -> None:
-        if column_id not in column_ids:
-            raise cls._invalid_operation_id()
-
-    @staticmethod
-    def _invalid_operation_id() -> InvalidBoardOperationError:
-        return InvalidBoardOperationError(
-            "The AI referred to a card or column that is not on this board."
-        )
-
-    @staticmethod
-    def _bounded_position(position: int | None, length: int) -> int:
-        if position is None:
-            return length
-        return max(0, min(position, length))
-
-    @staticmethod
-    def _set_card_positions(
-        connection: sqlite3.Connection, column_id: str, card_ids: list[str]
-    ) -> None:
-        for position, card_id in enumerate(card_ids):
-            connection.execute(
-                "UPDATE cards SET position = ? WHERE id = ? AND column_id = ?",
-                (position, card_id, column_id),
+        """Check the IDs an operation uses; BoardOperation leaves the rest null."""
+        is_on_board = operation.column_id is None or operation.column_id in column_ids
+        if operation.card_id is not None:
+            card = self.get_card(operation.card_id, connection=connection)
+            is_on_board = (
+                is_on_board and card is not None and card.column_id in column_ids
+            )
+        if not is_on_board:
+            raise InvalidBoardOperationError(
+                "The AI referred to a card or column that is not on this board."
             )
 
-    @classmethod
+    @staticmethod
+    def _column_names(connection: sqlite3.Connection, table: str) -> set[str]:
+        return {
+            row["name"] for row in connection.execute(f"PRAGMA table_info({table})")
+        }
+
+    @staticmethod
+    def _ordered_card_ids(connection: sqlite3.Connection, column_id: str) -> list[str]:
+        rows = connection.execute(
+            "SELECT id FROM cards WHERE column_id = ? ORDER BY position", (column_id,)
+        )
+        return [row["id"] for row in rows]
+
+    @staticmethod
     def _rewrite_card_order(
-        cls, connection: sqlite3.Connection, column_id: str, card_ids: list[str]
+        connection: sqlite3.Connection, column_id: str, card_ids: list[str]
     ) -> None:
         row = connection.execute(
             "SELECT COALESCE(MAX(position), 0) FROM cards WHERE column_id = ?",
@@ -714,7 +660,10 @@ class BoardDatabase:
             "UPDATE cards SET position = position + ? WHERE column_id = ?",
             (offset, column_id),
         )
-        cls._set_card_positions(connection, column_id, card_ids)
+        for position, card_id in enumerate(card_ids):
+            connection.execute(
+                "UPDATE cards SET position = ? WHERE id = ?", (position, card_id)
+            )
 
     @classmethod
     def _get_board(

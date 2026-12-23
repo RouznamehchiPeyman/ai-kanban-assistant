@@ -1,10 +1,10 @@
-import { useState } from "react";
 import clsx from "clsx";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import type { Card, Column } from "@/lib/kanban";
 import { KanbanCard } from "@/components/KanbanCard";
 import { NewCardForm } from "@/components/NewCardForm";
+import { TitleInput } from "@/components/TitleInput";
 import { COLUMN_TITLE_MAX_LENGTH } from "@/lib/limits";
 
 type KanbanColumnProps = {
@@ -34,24 +34,10 @@ export const KanbanColumn = ({
   onUpdateCard,
   disabled,
 }: KanbanColumnProps) => {
-  const [titleDraft, setTitleDraft] = useState(column.title);
   const { setNodeRef, isOver } = useDroppable({
     id: column.id,
     disabled,
   });
-
-  const saveTitle = async () => {
-    const title = titleDraft.trim();
-    if (!title || title === column.title) {
-      setTitleDraft(column.title);
-      return;
-    }
-
-    const saved = await onRename(column.id, title);
-    if (!saved) {
-      setTitleDraft(column.title);
-    }
-  };
 
   return (
     <section
@@ -62,30 +48,21 @@ export const KanbanColumn = ({
       )}
       data-testid={`column-${column.id}`}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="w-full">
-          <div className="flex items-center gap-3">
-            <div className="h-2 w-10 rounded-full bg-[var(--accent-yellow)]" />
-            <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--gray-text)]">
-              {cards.length} cards
-            </span>
-          </div>
-          <input
-            value={titleDraft}
-            onChange={(event) => setTitleDraft(event.target.value)}
-            onBlur={() => void saveTitle()}
-            maxLength={COLUMN_TITLE_MAX_LENGTH}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.currentTarget.blur();
-              }
-            }}
-            disabled={disabled}
-            className="mt-3 w-full bg-transparent font-display text-lg font-semibold text-[var(--navy-dark)] outline-none"
-            aria-label="Column title"
-          />
+      <div>
+        <div className="flex items-center gap-3">
+          <div className="h-2 w-10 rounded-full bg-[var(--accent-yellow)]" />
+          <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--gray-text)]">
+            {cards.length} cards
+          </span>
         </div>
+        <TitleInput
+          title={column.title}
+          onSave={(title) => onRename(column.id, title)}
+          maxLength={COLUMN_TITLE_MAX_LENGTH}
+          disabled={disabled}
+          className="mt-3 w-full bg-transparent font-display text-lg font-semibold text-[var(--navy-dark)] outline-none"
+          aria-label="Column title"
+        />
       </div>
       <div className="mt-4 flex flex-1 flex-col gap-3">
         <SortableContext items={column.cardIds} strategy={verticalListSortingStrategy}>

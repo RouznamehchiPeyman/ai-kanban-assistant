@@ -1,21 +1,10 @@
-import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
-
 import pytest
 from fastapi.testclient import TestClient
 
-import openai_client
 from app import SESSION_COOKIE, database
 from auth import hash_password, session_token_hash, verify_password
-from conftest import PASSWORD
+from conftest import PASSWORD, mock_openai, sign_up, structured_response
 from limits import PASSWORD_MAX_LENGTH, USERNAME_MAX_LENGTH
-
-
-def _sign_up(client: TestClient, username: str, password: str = PASSWORD):
-    return client.post(
-        "/api/auth/signup", json={"username": username, "password": password}
-    )
 
 
 def _log_in(client: TestClient, username: str, password: str = PASSWORD):
@@ -38,7 +27,7 @@ def test_password_hashes_are_salted_and_verifiable() -> None:
 def test_sign_up_starts_an_http_only_session_and_stores_only_a_hash(
     anonymous_client: TestClient,
 ) -> None:
-    response = _sign_up(anonymous_client, "  alice  ")
+    response = sign_up(anonymous_client, "  alice  ")
 
     assert response.status_code == 201
     assert response.json() == {"username": "alice"}
@@ -62,9 +51,9 @@ def test_sign_up_starts_an_http_only_session_and_stores_only_a_hash(
 
 
 def test_sign_up_rejects_a_taken_username(anonymous_client: TestClient) -> None:
-    assert _sign_up(anonymous_client, "alice").status_code == 201
+    assert sign_up(anonymous_client, "alice").status_code == 201
 
-    response = _sign_up(anonymous_client, "alice", "another password")
+    response = sign_up(anonymous_client, "alice", "another password")
 
     assert response.status_code == 409
     assert response.json() == {"detail": "That username is already taken."}
@@ -84,14 +73,14 @@ def test_sign_up_rejects_a_taken_username(anonymous_client: TestClient) -> None:
 def test_sign_up_validates_username_and_password(
     anonymous_client: TestClient, username: str, password: str
 ) -> None:
-    assert _sign_up(anonymous_client, username, password).status_code == 422
+    assert sign_up(anonymous_client, username, password).status_code == 422
     assert database.get_user_by_username(username.strip()) is None
 
 
 def test_log_in_rejects_wrong_credentials_with_one_message(
     anonymous_client: TestClient,
 ) -> None:
-    assert _sign_up(anonymous_client, "alice").status_code == 201
+    assert sign_up(anonymous_client, "alice").status_code == 201
     anonymous_client.cookies.clear()
 
     for username, password in (("alice", "wrong password"), ("nobody", PASSWORD)):
@@ -179,7 +168,7 @@ def test_signing_up_claims_a_legacy_passwordless_account(
         legacy_board_id = database._insert_board(connection, "legacy-id", "Old")
     assert _log_in(anonymous_client, "legacy").status_code == 401
 
-    assert _sign_up(anonymous_client, "legacy").status_code == 201
+    assert sign_up(anonymous_client, "legacy").status_code == 201
 
     assert anonymous_client.get("/api/boards").json() == {
         "boards": [{"id": legacy_board_id, "title": "Old"}]
@@ -189,21 +178,14 @@ def test_signing_up_claims_a_legacy_passwordless_account(
 def test_ai_chat_history_is_private_to_each_user(
     anonymous_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mocked_client = Mock()
-    mocked_client.responses.create = AsyncMock(
-        return_value=SimpleNamespace(
-            output_text=json.dumps({"message": "Hi Alice.", "board_update": None})
-        )
-    )
-    mocked_client.close = AsyncMock()
-    monkeypatch.setattr(openai_client, "AsyncOpenAI", Mock(return_value=mocked_client))
-    assert _sign_up(anonymous_client, "alice").status_code == 201
+    mock_openai(monkeypatch, structured_response("Hi Alice."))
+    assert sign_up(anonymous_client, "alice").status_code == 201
     board_id = anonymous_client.get("/api/boards").json()["boards"][0]["id"]
     assert anonymous_client.post(
         f"/api/boards/{board_id}/ai/chat", json={"message": "Hello"}
     ).status_code == 200
 
-    assert _sign_up(anonymous_client, "bob").status_code == 201
+    assert sign_up(anonymous_client, "bob").status_code == 201
     bob_board_id = anonymous_client.get("/api/boards").json()["boards"][0]["id"]
     assert anonymous_client.get(f"/api/boards/{bob_board_id}/ai/chat").json() == {
         "messages": []

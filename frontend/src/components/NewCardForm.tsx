@@ -12,17 +12,19 @@ export const NewCardForm = ({ onAdd, disabled }: NewCardFormProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const [formState, setFormState] = useState(initialFormState);
 
+  const close = () => {
+    setFormState(initialFormState);
+    setIsOpen(false);
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!formState.title.trim()) {
       return;
     }
-    const added = await onAdd(formState.title.trim(), formState.details.trim());
-    if (!added) {
-      return;
+    if (await onAdd(formState.title.trim(), formState.details.trim())) {
+      close();
     }
-    setFormState(initialFormState);
-    setIsOpen(false);
   };
 
   return (
@@ -62,10 +64,7 @@ export const NewCardForm = ({ onAdd, disabled }: NewCardFormProps) => {
             <button
               type="button"
               disabled={disabled}
-              onClick={() => {
-                setIsOpen(false);
-                setFormState(initialFormState);
-              }}
+              onClick={close}
               className="rounded-full border border-[var(--stroke)] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--gray-text)] transition hover:text-[var(--navy-dark)]"
             >
               Cancel

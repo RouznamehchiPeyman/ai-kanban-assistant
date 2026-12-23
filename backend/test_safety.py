@@ -1,16 +1,13 @@
-import json
 import re
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
 import limits
-import openai_client
 import rate_limit
-from conftest import PASSWORD
+from conftest import PASSWORD, mock_openai, sign_up, structured_response
 from rate_limit import RateLimiter
 
 FRONTEND_LIMITS = Path(__file__).parent.parent / "frontend" / "src" / "lib" / "limits.ts"
@@ -31,16 +28,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
     return fake
 
 
-def _mock_openai(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    mocked_client = Mock()
-    mocked_client.responses.create = AsyncMock(
-        return_value=SimpleNamespace(
-            output_text=json.dumps({"message": "Okay.", "board_update": None})
-        )
-    )
-    mocked_client.close = AsyncMock()
-    monkeypatch.setattr(openai_client, "AsyncOpenAI", Mock(return_value=mocked_client))
-    return mocked_client
+def _mock_replies(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    replies = [structured_response("Okay.")] * (2 * limits.AI_REQUESTS_PER_WINDOW)
+    return mock_openai(monkeypatch, *replies)
 
 
 def test_rate_limiter_blocks_extra_calls_until_the_window_passes(
@@ -67,7 +57,7 @@ def test_ai_chat_is_rate_limited_per_user(
     board_url: str,
     clock: FakeClock,
 ) -> None:
-    mocked_client = _mock_openai(monkeypatch)
+    mocked_client = _mock_replies(monkeypatch)
     for _ in range(limits.AI_REQUESTS_PER_WINDOW):
         assert client.post(
             f"{board_url}/ai/chat", json={"message": "Hello"}
@@ -86,9 +76,7 @@ def test_ai_chat_is_rate_limited_per_user(
     assert mocked_client.responses.create.await_count == limits.AI_REQUESTS_PER_WINDOW
     assert client.get(f"{board_url}/ai/chat").json() == history_before
 
-    client.post(
-        "/api/auth/signup", json={"username": "another", "password": PASSWORD}
-    )
+    sign_up(client, "another")
     another_board = client.get("/api/boards").json()["boards"][0]["id"]
     assert client.post(
         f"/api/boards/{another_board}/ai/chat", json={"message": "Hello"}
@@ -107,7 +95,7 @@ def test_rejected_chat_requests_do_not_use_the_rate_limit(
     board_url: str,
     clock: FakeClock,
 ) -> None:
-    _mock_openai(monkeypatch)
+    _mock_replies(monkeypatch)
     for _ in range(limits.AI_REQUESTS_PER_WINDOW + 1):
         assert client.post(
             "/api/boards/missing/ai/chat", json={"message": "Hello"}
@@ -127,7 +115,7 @@ def test_rate_limit_message_uses_singular_second(
     board_url: str,
     clock: FakeClock,
 ) -> None:
-    _mock_openai(monkeypatch)
+    _mock_replies(monkeypatch)
     for _ in range(limits.AI_REQUESTS_PER_WINDOW):
         client.post(f"{board_url}/ai/chat", json={"message": "Hello"})
     clock.now += limits.AI_REQUEST_WINDOW_SECONDS - 0.5
@@ -137,15 +125,6 @@ def test_rate_limit_message_uses_singular_second(
     assert response.json() == {
         "detail": "Too many AI requests. Please wait 1 second and try again."
     }
-
-
-def _card_url(client: TestClient, board_url: str) -> tuple[str, str]:
-    board = client.get(board_url).json()
-    column_id = board["columns"][0]["id"]
-    return (
-        f"{board_url}/columns/{column_id}/cards",
-        f"{board_url}/cards/{board['columns'][0]['cardIds'][0]}",
-    )
 
 
 @pytest.mark.parametrize(
@@ -199,15 +178,15 @@ def test_validation_errors_are_readable_sentences(
     body: dict[str, object],
     message: str,
 ) -> None:
-    mocked_client = _mock_openai(monkeypatch)
-    cards_url, card_url = _card_url(client, board_url)
-    board = client.get(board_url).json()
+    mocked_client = _mock_replies(monkeypatch)
+    column = client.get(board_url).json()["columns"][0]
+    column_url = f"{board_url}/columns/{column['id']}"
     method, url = {
-        "card": ("POST", cards_url),
-        "column": ("PATCH", f"{board_url}/columns/{board['columns'][0]['id']}"),
+        "card": ("POST", f"{column_url}/cards"),
+        "column": ("PATCH", column_url),
         "board": ("POST", "/api/boards"),
         "chat": ("POST", f"{board_url}/ai/chat"),
-        "move": ("PATCH", f"{card_url}/move"),
+        "move": ("PATCH", f"{board_url}/cards/{column['cardIds'][0]}/move"),
     }[target]
 
     response = client.request(method, url, json=body)
@@ -250,9 +229,7 @@ def test_validation_errors_are_readable_sentences(
 def test_sign_up_validation_errors_are_readable(
     anonymous_client: TestClient, username: str, password: str, message: str
 ) -> None:
-    response = anonymous_client.post(
-        "/api/auth/signup", json={"username": username, "password": password}
-    )
+    response = sign_up(anonymous_client, username, password)
 
     assert response.status_code == 422
     assert response.json() == {"detail": message}

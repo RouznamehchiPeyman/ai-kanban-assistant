@@ -90,11 +90,7 @@ export const KanbanCard = ({
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => {
-                  setTitle(card.title);
-                  setDetails(card.details);
-                  setIsEditing(false);
-                }}
+                onClick={() => setIsEditing(false)}
                 className="rounded-full border border-[var(--stroke)] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--gray-text)] disabled:opacity-50"
               >
                 Cancel
